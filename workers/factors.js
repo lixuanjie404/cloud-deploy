@@ -13,16 +13,19 @@
  * 变更阈值或定义时只改这里，并同步更新版本号、重跑对拍。
  */
 export const FACTOR_SPEC = {
-  version: '1.0.0',
+  version: '1.1.0',
   window: {
     breakout: 60,
     ret: 20,
     std: 20,
+    beta: 60,
   },
   thresholds: {
     sole: 0.7,
     anchor: 0.8,
     independence: 1.5,
+    beta: 1.2,
+    volumeRatio: 1.5,
   },
   sentiment: {
     zhabanRateHigh: 0.35,
@@ -33,6 +36,8 @@ export const FACTOR_SPEC = {
     ret: '最近20根日线累计收益 = close[t]/close[t-20]-1',
     std: '最近20根日线日收益的样本标准差（ddof=1）',
     independence: '(标的20日累计收益 - 基准20日累计收益) / 标的20日收益标准差',
+    beta: '最近60日标的日收益与基准日收益的协方差 / 基准日收益方差，基准按标的最后日期对齐',
+    mktCapPercentile: '个股市值在所属板块成分股市值数组中的分位（0~1，越高市值越大）',
   },
 }
 
@@ -128,6 +133,56 @@ export function independence(stockBars, indexBars, n = FACTOR_SPEC.window.ret) {
 }
 
 /**
+ * 贝塔系数：标的日收益与基准日收益的协方差 / 基准日收益方差
+ * 基准按标的最后日期对齐（同 independence），避免错位
+ * @param {Array} stockBars 标的日线
+ * @param {Array} benchBars 基准指数日线
+ * @param {number} n 回看日收益根数，默认 60
+ * @returns {number|null} 数据不足或基准方差为 0 返回 null
+ */
+export function beta(stockBars, benchBars, n = FACTOR_SPEC.window.beta) {
+  if (!Array.isArray(stockBars) || !stockBars.length) return null
+  const stockLast = String(stockBars[stockBars.length - 1].date).slice(0, 10)
+  const aligned = Array.isArray(benchBars)
+    ? benchBars.filter((b) => String(b.date).slice(0, 10) <= stockLast)
+    : []
+  if (!aligned.length || String(aligned[aligned.length - 1].date).slice(0, 10) < stockLast) return null
+
+  const sr = dailyReturns(stockBars).slice(-n)
+  const br = dailyReturns(aligned).slice(-n)
+  const len = Math.min(sr.length, br.length)
+  if (len < 2) return null
+  const x = sr.slice(-len)
+  const y = br.slice(-len)
+  const mx = x.reduce((a, b) => a + b, 0) / len
+  const my = y.reduce((a, b) => a + b, 0) / len
+  let cov = 0
+  let varY = 0
+  for (let i = 0; i < len; i++) {
+    cov += (x[i] - mx) * (y[i] - my)
+    varY += (y[i] - my) * (y[i] - my)
+  }
+  return varY > 0 ? cov / varY : null
+}
+
+/**
+ * 市值分位：市值在板块成分股市值数组中的分位（0~1）
+ * @param {number} cap 个股市值
+ * @param {Array<number>} capArray 板块内所有成分股市值
+ * @returns {number|null} 无效输入返回 null
+ */
+export function mktCapPercentile(cap, capArray) {
+  const c = num(cap)
+  if (c == null || !Array.isArray(capArray) || !capArray.length) return null
+  const vals = capArray.map(num).filter((v) => v != null)
+  if (!vals.length) return null
+  const below = vals.filter((v) => v < c).length
+  const equal = vals.filter((v) => v === c).length
+  // 中点秩，避免相同市值在边界产生跳变
+  return (below + equal / 2) / vals.length
+}
+
+/**
  * 汇总单只标的的 K 线类因子（MVP 范围）
  * @param {Array} bars 标的日线
  * @param {Array} benchBars 基准指数日线
@@ -139,6 +194,7 @@ export function computeKlineFactors(bars, benchBars) {
     ret20: retN(bars),
     std20: stdN(bars),
     independence: independence(bars, benchBars),
+    beta: beta(bars, benchBars),
     asOf: Array.isArray(bars) && bars.length ? bars[bars.length - 1].date : null,
   }
 }

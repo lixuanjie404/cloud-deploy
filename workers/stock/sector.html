@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>板块成交额占比 · TOP20</title>
+  <link rel="icon" href="/favicon.ico">
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f5f0;
+      --card: #fff;
+      --text: #2c2c2c;
+      --muted: #6b7280;
+      --accent: #4a8c6f;
+      --border: #e5e7e3;
+      --up: #e05a5f;
+      --down: #3f9e6e;
+      --stripe: #fafaf7;
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #1a1a1a;
+      --card: #252525;
+      --text: #d4d4d4;
+      --muted: #858585;
+      --accent: #5fb98a;
+      --border: #333;
+      --up: #f2555a;
+      --down: #4cb782;
+      --stripe: #2b2b2b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "SF Mono", "Cascadia Code", "Consolas", "PingFang SC", monospace;
+      font-size: 13px;
+    }
+
+    .wrap { max-width: 1440px; margin: 0 auto; padding: 18px 14px 46px; }
+
+    .head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+    .sub { color: var(--muted); font-size: 12px; }
+
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+    button, .tag, select {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 5px 12px;
+      font: inherit;
+      cursor: pointer;
+      text-decoration: none;
+    }
+
+    button:hover, .tag:hover, select:hover { border-color: var(--accent); }
+
+    .tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+    .tabs button { border-radius: 4px 4px 0 0; }
+    .tabs button.is-active { background: var(--accent); color: var(--card); border-color: var(--accent); }
+
+    .levels { display: flex; gap: 6px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+    .levels .lv { padding: 3px 10px; font-size: 12px; }
+    .levels .lv.is-active { background: var(--accent); color: var(--card); border-color: var(--accent); }
+    .levels .label { color: var(--muted); font-size: 12px; }
+
+    .meta {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+    }
+
+    .meta span { color: var(--muted); }
+    .meta b { color: var(--text); margin-left: 5px; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      overflow-x: auto;
+    }
+
+    table { width: 100%; border-collapse: collapse; min-width: 1080px; }
+    th, td { padding: 8px 10px; text-align: right; white-space: nowrap; }
+    th {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 12px;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      background: var(--card);
+    }
+    th:nth-child(1), th:nth-child(2), th:nth-child(3),
+    td:nth-child(1), td:nth-child(2), td:nth-child(3) { text-align: left; }
+    td { border-bottom: 1px solid var(--border); }
+    tbody tr:nth-child(even) { background: var(--stripe); }
+    tbody tr:hover { background: var(--accent); color: var(--card); }
+    tbody tr:hover .spark path { stroke: var(--card); }
+    tbody tr.sub { color: var(--muted); }
+    tbody tr.sub .name { padding-left: 18px; font-weight: 400; }
+
+    .rank { color: var(--muted); }
+    .name { font-weight: 600; }
+    .code { color: var(--muted); font-size: 11px; margin-left: 5px; }
+    .lvtag { font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; margin-left: 5px; }
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+
+    .spark { width: 150px; height: 28px; display: block; cursor: pointer; }
+    .spark path { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+
+    .note { margin-top: 12px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+    .state { padding: 30px; text-align: center; color: var(--muted); }
+
+    .lv1 { color: var(--text); font-weight: 600; }
+    .lv2 { color: var(--accent); }
+    .lv3 { color: var(--muted); }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <h1>板块成交额占比 · TOP20</h1>
+        <div class="sub">按交易日回补的历史快照 · 成交额占比 = 板块成交额 / 两市成交额 · 每日 17:30 自动刷新</div>
+      </div>
+      <div class="controls">
+        <a class="tag" href="/market.html" target="_blank">今日市场</a>
+        <select id="dateSel" title="选择交易日"><option>加载中…</option></select>
+        <button id="refreshBtn" type="button">刷新</button>
+      </div>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button type="button" data-type="industry" class="is-active">行业板块</button>
+      <button type="button" data-type="concept">概念板块</button>
+    </div>
+
+    <div class="levels" id="levels">
+      <span class="label">口径</span>
+      <span class="label">行业只取二级行业（一级太粗、三级太细）</span>
+      <span class="label" id="levelTip"></span>
+    </div>
+
+    <div class="meta" id="meta">
+      <div>交易日 <b id="mDate">--</b></div>
+      <div>两市成交额 <b id="mAmount">--</b></div>
+      <div>行业 <b id="mIndustry">--</b></div>
+      <div>概念 <b id="mConcept">--</b></div>
+      <div>生成于 <b id="mUpdated">--</b></div>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>板块</th>
+            <th>层级</th>
+            <th>最新占比</th>
+            <th>较昨日</th>
+            <th>近5日/前5日</th>
+            <th>20日斜率</th>
+            <th>上涨天数</th>
+            <th>近5日日均额</th>
+            <th>20日占比走势</th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr><td colspan="10" class="state">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      口径：板块成交额取东财板块日 K 的 amount，全市场取上证 + 深证两市成交额之和，按交易日对齐。
+      占比 = 板块当日成交额 / 两市当日成交额 × 100%。「近5日/前5日」&gt;1 表示资金聚集度抬升；
+      斜率为 20 日占比的最小二乘趋势；上涨天数为 19 个日环比中为正的个数。
+      行业只取二级行业（一级太粗、三级太细）。二级行业之间成分基本互斥，占比可横向比较。
+    </div>
+  </div>
+
+  <script>
+    const $ = (s) => document.querySelector(s)
+    let payload = null
+    let activeType = 'industry'
+
+    function fmtAmount(v) {
+      if (!Number.isFinite(v)) return '--'
+      return v >= 1e8 ? (v / 1e8).toFixed(0) + ' 亿' : (v / 1e4).toFixed(0) + ' 万'
+    }
+
+    function cls(v) { return v > 0 ? 'up' : v < 0 ? 'down' : '' }
+
+    function sparkline(series) {
+      if (!Array.isArray(series) || series.length < 2) return ''
+      const w = 150, h = 28, pad = 2
+      const min = Math.min.apply(null, series), max = Math.max.apply(null, series)
+      const span = max - min || 1
+      const pts = series.map((v, i) => {
+        const x = pad + (i * (w - 2 * pad)) / (series.length - 1)
+        const y = h - pad - ((v - min) / span) * (h - 2 * pad)
+        return x.toFixed(1) + ',' + y.toFixed(1)
+      })
+      return '<svg class="spark" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">' +
+        '<path d="M' + pts.join(' L') + '"/></svg>'
+    }
+
+    function levelTag(level) {
+      if (level === 1) return '<span class="lvtag lv1">L1</span>'
+      if (level === 2) return '<span class="lvtag lv2">L2</span>'
+      if (level === 3) return '<span class="lvtag lv3">L3</span>'
+      return ''
+    }
+
+    function rowHtml(b, idx) {
+      return '<tr>' +
+        '<td class="rank">' + idx + '</td>' +
+        '<td class="name">' + b.name + '<span class="code">' + b.code + '</span>' + levelTag(b.level) + '</td>' +
+        '<td>' + (b.level ? 'L' + b.level : '概念') + '</td>' +
+        '<td>' + b.latest.toFixed(3) + '%</td>' +
+        '<td class="' + cls(b.delta) + '">' + (b.delta > 0 ? '+' : '') + b.delta.toFixed(3) + '</td>' +
+        '<td class="' + cls(b.tailHeadRatio - 1) + '">' + b.tailHeadRatio.toFixed(3) + '</td>' +
+        '<td class="' + cls(b.slope) + '">' + (b.slope > 0 ? '+' : '') + b.slope.toFixed(4) + '</td>' +
+        '<td>' + b.upDays + '/' + ((payload?.days || 20) - 1) + '</td>' +
+        '<td>' + fmtAmount(b.avgAmount) + '</td>' +
+        '<td>' + sparkline(b.series) + '</td>' +
+        '</tr>'
+    }
+
+    function render() {
+      if (!payload) return
+      $('#mDate').textContent = payload.date || '--'
+      $('#mAmount').textContent = fmtAmount(payload.marketAmount)
+      $('#mIndustry').textContent = payload.industry?.count ?? '--'
+      $('#mConcept').textContent = payload.concept?.count ?? '--'
+      $('#mUpdated').textContent = payload.generatedAt || '--'
+
+      const group = activeType === 'industry' ? payload.industry : payload.concept
+      const boards = Array.isArray(group?.boards) ? group.boards.slice() : []
+      $('#levelTip').textContent = activeType === 'concept'
+        ? ''
+        : '（共 ' + (group?.count ?? 0) + ' 个二级行业）'
+
+      const top = boards.slice(0, 20)
+      const html = top.map((b, i) => rowHtml(b, i + 1)).join('')
+      $('#rows').innerHTML = html || '<tr><td colspan="10" class="state">该筛选下暂无数据</td></tr>'
+    }
+
+    async function loadDates() {
+      try {
+        const res = await fetch('/api/sector-share/dates', { cache: 'no-store' })
+        const data = await res.json()
+        const dates = data.dates || []
+        if (!dates.length) throw new Error('暂无历史日期')
+        const sel = $('#dateSel')
+        sel.innerHTML = dates.map((d, i) =>
+          '<option value="' + d + '"' + (i === 0 ? ' selected' : '') + '>' + d + '</option>'
+        ).join('')
+        await loadData(dates[0])
+      } catch (err) {
+        $('#dateSel').innerHTML = '<option>--</option>'
+        $('#rows').innerHTML = '<tr><td colspan="10" class="state">日期加载失败：' + err.message + '</td></tr>'
+      }
+    }
+
+    async function loadData(date) {
+      try {
+        const res = await fetch('/api/sector-share?date=' + encodeURIComponent(date), { cache: 'no-store' })
+        const data = await res.json()
+        if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status))
+        payload = data
+        render()
+      } catch (err) {
+        $('#rows').innerHTML = '<tr><td colspan="10" class="state">加载失败：' + err.message + '</td></tr>'
+      }
+    }
+
+    $('#dateSel').addEventListener('change', (e) => { if (e.target.value) loadData(e.target.value) })
+    $('#refreshBtn').addEventListener('click', () => {
+      const d = $('#dateSel').value
+      loadDates().then(() => { if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) { $('#dateSel').value = d; loadData(d) } })
+    })
+    $('#tabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-type]')
+      if (!btn) return
+      activeType = btn.dataset.type
+      document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('is-active', b === btn))
+      document.querySelector('#levels').style.display = activeType === 'concept' ? 'none' : 'flex'
+      render()
+    })
+
+    loadDates()
+  </script>
+</body>
+
+</html>

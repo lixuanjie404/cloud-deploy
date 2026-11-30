@@ -44,7 +44,14 @@ async function fetchWithRetry (url, init, attempts) {
     try {
       // push2 偶发 502；push2his 提供同一 trends2/kline 接口（单日含竞价段），可作备节点
       const target = i % 2 === 0 ? url : url.replace('push2.eastmoney.com', 'push2his.eastmoney.com')
-      const res = await fetch(target, i === 0 ? init : { ...init, cache: 'no-store' })
+      // 重试要绕过 CF 缓存，但 cf.cacheTtl 与 cache:'no-store' 不能共存（CF 直接抛错），
+      // 所以重试时去掉 cf 配置，仅保留 no-store 走实时请求。
+      let reqInit = init
+      if (i > 0) {
+        const { cf, ...rest } = init
+        reqInit = { ...rest, cache: 'no-store' }
+      }
+      const res = await fetch(target, reqInit)
       if (res.ok) return res
       lastErr = new Error('上游返回 ' + res.status)
       // cacheEverything 会把 502 一并缓存，清掉避免后续请求持续命中错误响应

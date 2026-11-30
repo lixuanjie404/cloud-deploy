@@ -19,6 +19,8 @@
 import { fetchDaily, INDEXES, stockSecid, indexDbCode } from './fetch/eastmoney.js'
 import { fetchAllHot } from './fetch/hot.js'
 import { upsertDailyBars, upsertHotStocks } from './store.js'
+import { computeSectorSnapshots, saveSectorSnapshots } from './sector.js'
+import { computeBullSnapshot, saveBullSnapshot } from './bull.js'
 
 function listOf(raw) {
   return String(raw || '')
@@ -72,12 +74,52 @@ export async function pullHot(env) {
 }
 
 /**
- * Cron 入口：按触发器分发——每小时热榜 / 每日日线批量落表
+ * 行业/概念板块成交额占比：回补最近 20 个交易日快照（17:30 北京定时刷新）
+ * 单板块失败跳过，不影响整体；整批失败不动表内旧数据。
+ */
+export async function pullSectorShare(env) {
+  const started = Date.now()
+  try {
+    const snapshots = await computeSectorSnapshots(env)
+    const rows = await saveSectorSnapshots(env, snapshots)
+    const last = snapshots[snapshots.length - 1]
+    console.log('[cron] 板块占比完成 回补', rows, '日 最新', last && last.date,
+      '行业', last && last.industry.count, '概念', last && last.concept.count,
+      '耗时', (Date.now() - started) + 'ms')
+    return { ok: true, rows, date: last && last.date }
+  } catch (err) {
+    console.log('[cron] 板块占比失败', err && err.message)
+    return { ok: false, error: String(err && err.message ? err.message : err) }
+  }
+}
+
+/**
+ * 牛市选股工作台四步快照（17:45 北京定时刷新，在 sector 17:30 之后）
+ */
+export async function pullBullSnapshot(env) {
+  const started = Date.now()
+  try {
+    const payload = await computeBullSnapshot(env)
+    await saveBullSnapshot(env, payload)
+    const picks = payload.mainlines.reduce((s, l) => s + l.picks.length, 0)
+    console.log('[cron] 选股快照完成', payload.date, '阶段', payload.stage.name,
+      '主线', payload.mainlines.length, '标的', picks, '耗时', (Date.now() - started) + 'ms')
+    return { ok: true, date: payload.date, stage: payload.stage.name, picks }
+  } catch (err) {
+    console.log('[cron] 选股快照失败', err && err.message)
+    return { ok: false, error: String(err && err.message ? err.message : err) }
+  }
+}
+
+/**
+ * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 17:45 选股快照 / 每日日线批量落表
  * 可通过 controller.cron === 'BACKFILL' 或 env.BACKFILL === 'on' 切换全量模式
  */
 export async function scheduled(controller, env, ctx) {
   const cron = controller && controller.cron
   if (cron === '0 * * * *' || cron === 'HOT') return pullHot(env)
+  if (cron === '30 9 * * 1-5' || cron === 'SECTOR') return pullSectorShare(env)
+  if (cron === '45 9 * * 1-5' || cron === 'BULL') return pullBullSnapshot(env)
 
   const started = Date.now()
   const watchlist = listOf(env.WATCHLIST)

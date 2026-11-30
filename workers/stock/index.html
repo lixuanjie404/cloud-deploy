@@ -534,6 +534,19 @@
           cursor: pointer;
       }
 
+      .metric-zones { display: flex; flex-direction: column; gap: 12px; }
+      .metric-zone { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; }
+      .metric-zone.bull { border-left: 3px solid var(--up); }
+      .metric-zone.bear { border-left: 3px solid var(--down); }
+      .zone-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+      .zone-head .zone-title { font-size: 12px; font-weight: 700; letter-spacing: .5px; }
+      .metric-zone.bull .zone-title { color: var(--up); }
+      .metric-zone.bear .zone-title { color: var(--down); }
+      .zone-head .zone-toggle { margin-left: auto; padding: 2px 8px; font-size: 11px; }
+      .zone-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .metric-zone.collapsed .zone-body { display: none; }
+      .zone-head .zone-tip { color: var(--muted); font-size: 11px; font-weight: 400; }
+
       /* 情绪热度浮窗：与今日市场分时浮窗同款——无遮罩、可拖动、记忆位置，不挡页面其它内容 */
       .heat-dialog {
           position: absolute;
@@ -685,6 +698,8 @@
       .cmp-actions button { font-size: 11px; padding: 3px 8px; border: 1px solid var(--timeline-border); background: transparent; color: var(--muted); border-radius: 3px; cursor: pointer; }
       .cmp-actions button:hover { color: var(--accent); border-color: var(--accent); }
       .cmp-hint { font-size: 10px; color: var(--muted); line-height: 1.6; border-top: 1px dashed var(--timeline-border); padding-top: 6px; }
+      .cmp-hint code { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--accent); font-size: 10px; }
+      .cmp-hint b { color: var(--accent); font-weight: 600; }
       .cat-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
       .cat-table th { text-align: left; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--timeline-border); padding: 4px 5px; }
       .cat-table td { border-bottom: 1px solid var(--timeline-border); padding: 4px 5px; }
@@ -1848,14 +1863,36 @@
 
     <section class="panel">
       <h3>运行指标</h3>
-      <p>快速查看运行指标走势，保持外观为工作台页面的常态。</p>
-      <div class="metric-actions">
-        <a class="tag" href="/qxlive.html" target="_blank">查看指标面板</a>
-        <a class="tag" href="/market.html" target="_blank">今日市场</a>
-        <button class="tag" type="button" id="heatBtn">情绪热度</button>
-        <button class="tag" type="button" id="catalystBtn">AI 催化推演</button>
-        <button class="tag" type="button" id="coreFactorBtn">辨识度候选池</button>
-        <a class="quiet-link" href="https://www.duanxianxia.cn" target="_blank" rel="noopener noreferrer" title="duanxianxia.cn">数据源</a>
+      <p>按市场状态分组的工具入口，点击各区标题可折叠/展开（记住上次状态）。</p>
+      <div class="metric-zones">
+        <div class="metric-zone bull" id="zoneBull">
+          <div class="zone-head">
+            <span class="zone-title">牛市 · BULL MARKET</span>
+            <span class="zone-tip">主线集中 · 高弹性</span>
+            <button class="tag zone-toggle" type="button" data-zone="bull">收起</button>
+          </div>
+          <div class="zone-body">
+            <a class="tag" href="/bull.html" target="_blank">牛市选股工作台</a>
+            <a class="tag" href="/sector.html" target="_blank">板块占比TOP20</a>
+            <a class="tag" href="/qxlive.html" target="_blank">查看指标面板</a>
+            <button class="tag" type="button" id="heatBtn">情绪热度</button>
+            <button class="tag" type="button" id="catalystBtn">AI 催化推演</button>
+          </div>
+        </div>
+        <div class="metric-zone bear" id="zoneBear">
+          <div class="zone-head">
+            <span class="zone-title">熊市 · BEAR MARKET</span>
+            <span class="zone-tip">防守 · 辨识度</span>
+            <button class="tag zone-toggle" type="button" data-zone="bear">收起</button>
+          </div>
+          <div class="zone-body">
+            <a class="tag" href="/market.html" target="_blank">今日市场</a>
+            <button class="tag" type="button" id="coreFactorBtn">辨识度候选池</button>
+          </div>
+        </div>
+        <div class="metric-actions" style="margin-top:2px">
+          <a class="quiet-link" href="https://www.duanxianxia.cn" target="_blank" rel="noopener noreferrer" title="duanxianxia.cn">数据源</a>
+        </div>
       </div>
     </section>
   </main>
@@ -1891,7 +1928,11 @@
       <button type="button" id="catModelSave">保存</button>
       <button type="button" id="catModelClear">清空（用服务端默认链）</button>
     </div>
-    <div class="cmp-hint">key/models 为空的通道会被跳过；未配置任何通道时使用服务端默认链：移动云 glm-5.3 → 智谱 glm-4 → OpenRouter。密钥仅存浏览器 localStorage，随分析请求发送，服务端不落库。</div>
+    <div class="cmp-hint">
+      <div><b>API 地址</b>填 OpenAI 兼容的「根地址」：以 <code>https://</code> 开头、写到版本号为止，<b>不要</b>带 <code>/chat/completions</code>（程序自动拼）、结尾<b>不要</b>加 <code>/</code>。</div>
+      <div>常用：Groq <code>https://api.groq.com/openai/v1</code>（模型 <code>qwen/qwen3.8-27b</code>）· 智谱 <code>https://open.bigmodel.cn/api/paas/v4</code> · OpenRouter <code>https://openrouter.ai/api/v1</code> · 移动云 <code>https://moma.cmecloud.cn/v1</code>。</div>
+      <div>key/models 为空的通道会被跳过；未配置任何通道时使用服务端默认链：Groq qwen3.8-27b → 智谱 glm-4 → OpenRouter。密钥仅存浏览器 localStorage，随分析请求发送，服务端不落库。</div>
+    </div>
   </div>
   <div class="cat-body">
     <div class="cat-events">
@@ -2005,6 +2046,25 @@
   themeToggle.on('click', function () {
     var isDark = document.documentElement.getAttribute('data-theme') === 'dark'
     applyTheme(!isDark)
+  })
+
+  // ========== 运行指标：牛熊分区折叠（记住状态） ==========
+  var zoneKey = 'market_zone_collapsed'
+  var zoneState = {}
+  try { zoneState = JSON.parse(localStorage.getItem(zoneKey) || '{}') || {} } catch (e) { zoneState = {} }
+  function applyZone(zone, collapsed) {
+    var el = $(zone === 'bull' ? '#zoneBull' : '#zoneBear')
+    if (!el.length) return
+    el.toggleClass('collapsed', !!collapsed)
+    el.find('.zone-toggle').text(collapsed ? '展开' : '收起')
+    zoneState[zone] = !!collapsed
+    localStorage.setItem(zoneKey, JSON.stringify(zoneState))
+  }
+  applyZone('bull', !!zoneState.bull)
+  applyZone('bear', !!zoneState.bear)
+  $('.zone-toggle').on('click', function () {
+    var zone = $(this).data('zone')
+    applyZone(zone, !zoneState[zone])
   })
 
   // ========== 快捷键 ==========
@@ -2589,6 +2649,32 @@
     return 10
   }
 
+  // 十字光标 Y 轴标签：价格下方补一行相对基准的百分比涨幅。
+  // Y 轴 pointer 回调里 seriesData 为空、拿不到 dataIndex，故用 zrender mousemove 把当前 x 索引
+  // 记在 chart 上（该事件先于 Y 轴标签回调触发），各视图的 refOf 据此取对应基准价。
+  function bindCrossHover (chart) {
+    if (chart._crossHoverBound) return
+    chart._crossHoverBound = true
+    chart.getZr().on('mousemove', function (ev) {
+      try {
+        chart._crossIdx = Math.round(chart.convertFromPixel({ xAxisIndex: 0 }, ev.offsetX))
+      } catch (e) { chart._crossIdx = null }
+    })
+  }
+
+  function crossPctLabel (refOf, digits) {
+    return function (p) {
+      const raw = p.axisValueLabel != null ? p.axisValueLabel : p.value
+      if (p.axisDimension !== 'y' || p.axisIndex !== 0) return raw   // 仅价格轴，跳过 x 轴与成交量轴
+      const v = Number(p.value)
+      if (!Number.isFinite(v)) return raw
+      const ref = refOf()
+      if (!ref) return raw
+      const pct = ((v - ref) / ref) * 100
+      return (pct > 0 ? '+' : '') + pct.toFixed(2) + '%\n' + v.toFixed(digits == null ? 2 : digits)
+    }
+  }
+
   function renderIntraday (el, data) {
     const theme = chartTheme()
     const pre = data.preClose
@@ -2621,6 +2707,7 @@
     } : undefined
 
     const chart = getChart(el)
+    bindCrossHover(chart)
     chart.setOption({
       animation: false,
       backgroundColor: 'transparent',
@@ -2628,7 +2715,13 @@
       tooltip: {
         trigger: 'axis',
         confine: true,
-        axisPointer: { type: 'cross', label: { backgroundColor: theme.dark ? '#3a3a3a' : '#8b948e' } },
+        axisPointer: {
+          type: 'cross',
+          label: {
+            backgroundColor: theme.dark ? '#3a3a3a' : '#8b948e',
+            formatter: crossPctLabel(function () { return pre }, 2),
+          },
+        },
         formatter: function (params) {
           const b = bars[params[0].dataIndex]
           if (!b) return ''
@@ -2747,6 +2840,7 @@
     })
 
     const chart = getChart(el)
+    bindCrossHover(chart)
     const markData = boundaries.map(function (x) { return { xAxis: x } })
     if (data.preClose) {
       markData.push({
@@ -2761,7 +2855,16 @@
       tooltip: {
         trigger: 'axis',
         confine: true,
-        axisPointer: { type: 'cross', label: { backgroundColor: theme.dark ? '#3a3a3a' : '#8b948e' } },
+        axisPointer: {
+          type: 'cross',
+          label: {
+            backgroundColor: theme.dark ? '#3a3a3a' : '#8b948e',
+            formatter: crossPctLabel(function () {
+              const b = chart._crossIdx != null ? barList[chart._crossIdx] : null
+              return (b && dayPre[b.date]) || data.preClose
+            }, 2),
+          },
+        },
         formatter: function (params) {
           const b = barList[params[0].dataIndex]
           if (!b) return ''
@@ -2831,6 +2934,7 @@
     })
 
     const chart = getChart(el)
+    bindCrossHover(chart)
     chart.setOption({
       animation: false,
       backgroundColor: 'transparent',
@@ -2838,7 +2942,16 @@
       tooltip: {
         trigger: 'axis',
         confine: true,
-        axisPointer: { type: 'cross', label: { backgroundColor: dark ? '#3a3a3a' : '#8b948e' } },
+        axisPointer: {
+          type: 'cross',
+          label: {
+            backgroundColor: dark ? '#3a3a3a' : '#8b948e',
+            formatter: crossPctLabel(function () {
+              const i = chart._crossIdx
+              return i > 0 && bars[i] ? bars[i - 1].close : null
+            }, 1),
+          },
+        },
         formatter: function (params) {
           const i = params[0].dataIndex
           const b = bars[i]
@@ -3895,7 +4008,7 @@
     const box = document.getElementById('catModelRows')
     box.innerHTML = ''
     if (!catModelRows.length) {
-      box.innerHTML = '<div class="cat-empty">未配置 —— 使用服务端默认链（移动云 glm-5.3 → 智谱 glm-4 → OpenRouter）</div>'
+      box.innerHTML = '<div class="cat-empty">未配置 —— 使用服务端默认链（Groq qwen3.8-27b → 智谱 glm-4 → OpenRouter）</div>'
       return
     }
     catModelRows.forEach(function (p, i) {
@@ -3903,7 +4016,7 @@
       row.className = 'cmp-row'
       row.innerHTML =
         '<input class="cmp-label" placeholder="名称" maxlength="20">' +
-        '<input class="cmp-base" placeholder="API 地址 https://…" autocomplete="off">' +
+        '<input class="cmp-base" placeholder="API 根地址 https://…（不带 /chat/completions）" autocomplete="off">' +
         '<input class="cmp-key" type="password" placeholder="密钥" autocomplete="new-password">' +
         '<input class="cmp-models" placeholder="模型名（逗号分隔）" autocomplete="off">' +
         '<span class="cmp-ops">' +

@@ -39,9 +39,13 @@ MYSQL_DATABASE=market
 DB_TABLES=
 
 # 三、LLM 通道（AI 催化分析，线上走 wrangler secret，本地写这里）
-#   通道顺序与模型见 wrangler.jsonc 的 LLM_PROVIDERS：
-#   1) 智谱 glm-4-flash-250414 —— LLM_API_KEY，未填自动跳过
-#   2) OpenRouter 免费模型（openrouter/free）—— OPENROUTER_API_KEY
+#   通道顺序与模型见 wrangler.jsonc 的 LLM_PROVIDERS（数组顺序即优先级）：
+#   1) Groq qwen/qwen3.8-27b —— GROQ_API_KEY，未填自动跳过
+#   2) 智谱 glm-4-flash-250414 —— LLM_API_KEY，未填自动跳过
+#   3) OpenRouter 免费模型（openrouter/free）—— OPENROUTER_API_KEY
+#   API 地址格式：OpenAI 兼容根地址，以 https:// 开头、到版本号为止，
+#   不带 /chat/completions、结尾不加 /。例：https://api.groq.com/openai/v1
+GROQ_API_KEY=
 LLM_API_KEY=
 OPENROUTER_API_KEY=
 

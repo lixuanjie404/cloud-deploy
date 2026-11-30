@@ -13,6 +13,8 @@ import { handleKlineRequest } from './kline.js'
 import { handleIntradayRequest } from './intraday.js'
 import { handleSuggestRequest } from './suggest.js'
 import { handleFeatRequest } from './feat.js'
+import { handleSectorShare, handleSectorRefresh } from './sector.js'
+import { handleBullOverview, handleBullDates, handleBullRefresh } from './bull.js'
 import { handleAnalyze } from './analyze/index.mjs'
 import { handleSubmitTask, handleListTasks, handleGetTask } from './analyze/queue.mjs'
 import { handlePush } from './push.js'
@@ -58,6 +60,26 @@ export default {
     // 辨识度因子（K 线类现拉现算，只读）
     if (url.pathname.startsWith('/api/feat/')) {
       return handleFeatRequest(request, env, url, ctx)
+    }
+
+    // 行业/概念板块成交额占比（每日 17:30 Cron 回补落表，只读）
+    if (url.pathname === '/api/sector-share' || url.pathname === '/api/sector-share/dates') {
+      return handleSectorShare(request, env, url)
+    }
+    // 手动触发回补（带 DXX_TOKEN 鉴权，运维用）
+    if (url.pathname === '/api/sector-share/refresh') {
+      return handleSectorRefresh(request, env)
+    }
+
+    // 牛市选股工作台（每日 17:45 Cron 落表，只读）
+    if (url.pathname === '/api/bull/overview') {
+      return handleBullOverview(request, env, url)
+    }
+    if (url.pathname === '/api/bull/dates') {
+      return handleBullDates(request, env)
+    }
+    if (url.pathname === '/api/bull/refresh') {
+      return handleBullRefresh(request, env)
     }
 
     // 催化推演：事件源（钉钉从库/新华实时）

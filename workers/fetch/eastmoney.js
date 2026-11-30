@@ -229,52 +229,78 @@ export async function fetchName(code) {
 }
 
 /**
- * 概念板块列表（东财 push2 clist，板块 name/code/当日涨幅%）
- * @returns {Promise<Array<{code,name,changePct}>>}
+ * 板块列表（东财 push2 clist）
+ * @param {'m:90+t:2'|'m:90+t:3'} fs 行业 t:2 / 概念 t:3
+ * @returns {Promise<Array<{code,name,changePct,amount}>>} amount 为当日成交额（元），用于预过滤
  */
-export async function fetchConceptBoards() {
+async function fetchBoards(fs) {
   const base = 'https://push2.eastmoney.com/api/qt/clist/get' +
-    '?po=1&np=1&fltt=2&invt=2&fid=f3&fs=m%3A90%2Bt%3A3&fields=f12,f14,f3'
+    '?po=1&np=1&fltt=2&invt=2&fid=f3&fields=f12,f14,f3,f6&fs=' + encodeURIComponent(fs)
   const all = []
   let total = Infinity
   for (let pn = 1; all.length < total && pn <= 10; pn++) {
     let payload = null
     // 单页重试（本机 fetch 东财偶发断连，生产环境 Cloudflare 出网无此问题）
-    for (let attempt = 0; attempt < 3 && !payload; attempt++) {
+    for (let attempt = 0; attempt < 5 && !payload; attempt++) {
       try {
-        const res = await fetch(base + '&pn=' + pn + '&pz=100', { headers: HEADERS, signal: AbortSignal.timeout(5000) })
+        const res = await fetch(base + '&pn=' + pn + '&pz=100', { headers: HEADERS, signal: AbortSignal.timeout(6000) })
         if (res.ok) payload = await res.json()
       } catch { /* retry */ }
-      if (!payload && attempt < 2) await new Promise((r) => setTimeout(r, 300 * (attempt + 1)))
+      if (!payload && attempt < 4) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
     }
     if (!payload) break
     const data = payload.data || {}
     total = Number(data.total) || 0
     const diff = data.diff || []
     if (!diff.length) break
-    for (const d of diff) all.push({ code: d.f12, name: d.f14, changePct: Number(d.f3) })
+    for (const d of diff) {
+      const amount = Number(d.f6)
+      all.push({
+        code: d.f12,
+        name: d.f14,
+        changePct: Number(d.f3),
+        amount: Number.isFinite(amount) ? amount : 0,
+      })
+    }
     await new Promise((r) => setTimeout(r, 60))
   }
   const seen = new Set()
   return all.filter((b) => b.code && b.name && !seen.has(b.name) && seen.add(b.name))
 }
 
+/** 概念板块列表 */
+export function fetchConceptBoards() {
+  return fetchBoards('m:90+t:3')
+}
+
+/** 行业板块列表（成交额占比主线统计用） */
+export function fetchIndustryBoards() {
+  return fetchBoards('m:90+t:2')
+}
+
 /**
  * 单个概念板块的成分股（按涨幅排序）
- * @returns {Promise<Array<{code,name,chg,turnover}>>}
+ * @param {string} boardCode 板块代码
+ * @param {object} opt { extended } 为 true 时额外取成交额/市值（f6/f20/f21）
+ * @returns {Promise<Array<{code,name,chg,turnover,amount,totalMv,floatMv}>>}
  */
-export async function fetchBoardStocks(boardCode) {
+export async function fetchBoardStocks(boardCode, opt = {}) {
+  const fields = opt.extended
+    ? 'f12,f14,f3,f8,f6,f20,f21'
+    : 'f12,f14,f3,f8'
   const target = 'https://push2.eastmoney.com/api/qt/clist/get' +
     '?pn=1&pz=300&po=1&np=1&fltt=2&invt=2&fid=f3&fs=b%3A' + encodeURIComponent(boardCode) +
-    '&fields=f12,f14,f3,f8'
+    '&fields=' + fields
   try {
     const res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(5000) })
     if (!res.ok) return []
     const payload = await res.json()
     const diff = (payload && payload.data && payload.data.diff) || []
+    const finite = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
     return diff.map((d) => ({
       code: d.f12, name: d.f14,
-      chg: Number(d.f3) || 0, turnover: Number(d.f8) || 0,
+      chg: finite(d.f3), turnover: finite(d.f8),
+      amount: finite(d.f6), totalMv: finite(d.f20), floatMv: finite(d.f21),
     })).filter((s) => /^\d{6}$/.test(s.code))
   } catch {
     return []
@@ -342,5 +368,72 @@ export async function fetchCompanyProfile(code) {
     return String((row && row.ORG_PROFILE) || '')
   } catch {
     return ''
+  }
+}
+
+/**
+ * 个股融资融券数据（东财 datacenter，Tushare 两融接口无权限时的替代）
+ * 取 RPTA_WEB_RZRQ_GGMX：RZYE 融资余额 / RZJME10D 10日融资净买入 /
+ *   FIN_BALANCE_GR 融资余额增幅 / RZYEZB 融资余额占流通市值比
+ * @param {string} date YYYY-MM-DD（交易日）
+ * @returns {Promise<Map<string,object>>} code → {rzye,rzjme10d,balanceGr,rzyezb}；失败返回空 Map
+ */
+export async function fetchFinancing(date) {
+  const out = new Map()
+  const d = String(date || '').replace(/-/g, '')
+  const day = /^\d{8}$/.test(d) ? d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6) : ''
+  if (!day) return out
+  const base = 'https://datacenter-web.eastmoney.com/api/data/v1/get' +
+    '?reportName=RPTA_WEB_RZRQ_GGMX&columns=ALL' +
+    '&filter=' + encodeURIComponent("(DATE='" + day + "')") +
+    '&pageSize=500&sortColumns=RZYE&sortTypes=-1&pageNumber='
+  const finite = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
+  let totalPages = 1
+  // 单页上限 500，按 sortColumns=RZYE 降序分页拉全（约 9 页 / 4200 条）
+  for (let pn = 1; pn <= Math.min(totalPages, 12); pn++) {
+    try {
+      const res = await fetch(base + pn, { headers: HEADERS, signal: AbortSignal.timeout(12000) })
+      if (!res.ok) break
+      const payload = await res.json()
+      const result = payload && payload.result
+      if (!result) break
+      if (pn === 1) totalPages = Number(result.pages) || 1
+      const rows = result.data || []
+      if (!rows.length) break
+      for (const row of rows) {
+        const code = String(row.SCODE || '')
+        if (!/^\d{6}$/.test(code)) continue
+        out.set(code, {
+          rzye: finite(row.RZYE),
+          rzjme10d: finite(row.RZJME10D),
+          balanceGr: finite(row.FIN_BALANCE_GR),
+          rzyezb: finite(row.RZYEZB),
+        })
+      }
+    } catch { break }
+  }
+  return out
+}
+
+/**
+ * duanxianxia 实时情绪指标（qxlive）
+ * POST https://duanxianxia.cn/api/getLiveByStrong，取 qxlive.series：
+ *   ZT 涨停家数 / PB 封板率 / ZTBX 昨涨停表现 / LBBX 昨连板表现 / LBGD 连板高度等
+ * @returns {Promise<object|null>} series 对象；失败返回 null
+ */
+export async function fetchLive() {
+  try {
+    const res = await fetch('https://duanxianxia.cn/api/getLiveByStrong', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+      body: 'platetype=&platelist=',
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!res.ok) return null
+    const payload = await res.json()
+    if (!payload || payload.result !== 'success') return null
+    return (payload.qxlive && payload.qxlive.series) || null
+  } catch {
+    return null
   }
 }
