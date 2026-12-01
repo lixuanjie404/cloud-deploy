@@ -316,11 +316,45 @@ async function computeCandidates(limit, date, env, ctx) {
   // 本次响应只用表内已有数据，不阻塞；下一次请求（缓存新鲜期已按 pending 缩短）即有值。
   const min = FACTOR_SPEC.window.breakout + FACTOR_SPEC.window.ret + 1
   let pending = 0
+  let plan = null
   try {
-    const plan = diffBars(tableData, [{ code: '000300', adjust: 'idx' }, ...candidates.map((c) => ({ code: c.code, adjust: 'raw' }))], latestBarDate(tableData), min)
+    plan = diffBars(tableData, [{ code: '000300', adjust: 'idx' }, ...candidates.map((c) => ({ code: c.code, adjust: 'raw' }))], latestBarDate(tableData), min)
     pending = plan.missing.length + plan.stale.length
     scheduleBackfill(env, ctx, plan.missing, plan.stale)
   } catch { /* 补全失败不影响返回 */ }
+
+  // 同步现拉一小批缺口：基准优先，让本次响应即可出 K 线因子（含独立性），
+  // 其余仍由后台 backfill 落表、下一次请求生效。限量避免 Workers 子请求超限与响应过慢。
+  if (plan) {
+    const SYNC_LIMIT = 8
+    const gaps = plan.missing.concat(plan.stale)
+    const syncJobs = []
+    const benchGap = gaps.find((it) => it.adjust === 'idx' && it.code === '000300')
+    if (benchGap) syncJobs.push(benchGap)  // 基准必须补齐，否则日期对齐守卫会把独立性置 null
+    for (const it of gaps) {
+      if (syncJobs.length >= SYNC_LIMIT) break
+      if (syncJobs.indexOf(it) < 0) syncJobs.push(it)
+    }
+    if (syncJobs.length) {
+      const fetched = await Promise.all(syncJobs.map(async (job) => {
+        const data = await fetchDaily(job.secid, { attempts: 1, timeout: 5000 })
+        return { job, data }
+      }))
+      for (const item of fetched) {
+        const d = item.data
+        if (!d || !d.bars || !d.bars.length) {
+          console.log('[feat] 同步现拉失败', item.job.code, item.job.adjust)
+          continue
+        }
+        const key = dbCodeOf(item.job.code, item.job.adjust) + '|' + item.job.adjust
+        const byDate = new Map()
+        for (const b of (tableData.get(key) || [])) byDate.set(b.date, b)
+        for (const b of d.bars) byDate.set(b.date, b)  // 同日覆盖（刷新盘中变动），保留历史
+        const merged = Array.from(byDate.values()).sort((a, b) => String(a.date).localeCompare(String(b.date)))
+        tableData.set(key, merged)
+      }
+    }
+  }
 
   const benchKey = indexDbCode('000300') + '|idx'
   const bench = { bars: tableData.get(benchKey) || [] }

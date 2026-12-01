@@ -171,6 +171,66 @@
           user-select: none;
       }
 
+      /* layer 弹窗：refined editorial minimalism —— 与工作台同一套变量与字体，标题栏左侧 accent 竖条作视觉锚点 */
+      .layui-layer {
+          border: 1px solid var(--timeline-border, #e5e7e3);
+          border-radius: 6px;
+          overflow: hidden;
+          background: var(--card, #fff);
+          box-shadow: 0 2px 6px rgba(20, 32, 26, 0.06), 0 14px 38px rgba(20, 32, 26, 0.14);
+          animation: layer-enter 0.18s ease-out both;
+      }
+      [data-theme="dark"] .layui-layer {
+          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3), 0 16px 44px rgba(0, 0, 0, 0.5);
+      }
+      @keyframes layer-enter {
+          from { opacity: 0; transform: translateY(5px) scale(0.995); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      .layui-layer-title {
+          position: relative;
+          height: 42px;
+          line-height: 42px;
+          padding: 0 13px;
+          font-family: "SF Mono", "Cascadia Code", "Fira Code", "Consolas", "PingFang SC", monospace;
+          font-size: 13px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+          color: var(--text, #2c2c2c);
+          background: var(--topbar-bg, #fafaf7);
+          border-bottom: 1px solid var(--timeline-border, #e5e7e3);
+      }
+      .layui-layer-title::before {
+          content: "";
+          position: absolute;
+          left: 0;
+          top: 0;
+          bottom: 0;
+          width: 3px;
+          background: var(--accent, #4a8c6f);
+      }
+      .layui-layer-setwin {
+          top: 12px;
+          right: 12px;
+      }
+      .layui-layer-setwin a {
+          transition: transform 0.15s ease, filter 0.15s ease, opacity 0.15s ease;
+      }
+      .layui-layer-setwin a:hover {
+          transform: scale(1.12);
+          filter: brightness(1.12);
+      }
+      [data-theme="dark"] .layui-layer-setwin a {
+          filter: invert(1);
+          opacity: 0.72;
+      }
+      [data-theme="dark"] .layui-layer-setwin a:hover {
+          opacity: 1;
+      }
+      .layui-layer-content {
+          background: var(--card, #fff);
+      }
+
       .ghost-btn,
       .primary-btn {
           border: none;
