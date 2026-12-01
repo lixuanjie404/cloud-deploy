@@ -1,16 +1,16 @@
 /**
  * LLM 推演调用（从 catalyst/llm.mjs 平移 + function calls 扩展）
  *
- * 配置优先级：
- * 1) env.LLM_PROVIDERS —— JSON 数组，每项 {base, keyEnv, models, extraBody?}，按序降级；
- *    keyEnv 指向 secret 名（如 OPENROUTER_API_KEY），未配置密钥的通道自动跳过。
- * 2) env.LLM_BASE / LLM_API_KEY / LLM_MODELS —— 旧版单通道配置，保持兼容。
+ * 配置：env.LLM_CHAIN —— 逗号分隔的通道 ID（如 moma,openrouter），顺序即优先级；
+ *   每个 ID 的 base/keyEnv/models 全部来自 LLM_<ID>_BASE / _KEY_ENV / _MODELS（无模板默认值），
+ *   能力特性见 providers.mjs 的 PROVIDER_TEMPLATES。三项缺一则跳过该通道。
  *
- * 工具循环：chatWithTools 按 OpenAI 兼容 tools 协议执行（bigmodel/DeepSeek/OpenRouter 通用）。
+ * 工具循环：chatWithTools 按 OpenAI 兼容 tools 协议执行（各通道通用）。
  * 通道返回 400/422（不认 tools）时自动去掉工具重试——退化为纯推演，不报错。
  */
 
 import { executeTool } from './tools.mjs'
+import { PROVIDER_TEMPLATES, parseChain } from './providers.mjs'
 
 function extractJson(text) {
   const s = String(text || '').trim()
@@ -59,38 +59,74 @@ function normalizeBrowserProviders(browserProviders) {
   }).filter(Boolean)
 }
 
-/** 解析通道配置：浏览器手动优先级在前，其余为服务端链（LLM_PROVIDERS 或旧版单通道） */
+/**
+ * 把通道 ID 归一为对象。base / keyEnv / models **全部来自配置**（无模板默认值）：
+ *   LLM_<ID>_BASE     OpenAI 兼容根地址（必填）
+ *   LLM_<ID>_KEY_ENV  密钥变量名，线上 secret / 本地 .dev.vars（必填）
+ *   LLM_<ID>_MODELS   逗号分隔模型列表（必填）
+ * 三项缺一即跳过该通道。能力特性（extraBody/headers/minimalBody/noTools）取 PROVIDER_TEMPLATES，
+ * 不暴露覆盖，避免误关 thinking 或破坏鉴权。
+ */
+function fromTemplate(id, env) {
+  const prefix = 'LLM_' + id.toUpperCase() + '_'
+  const base = String(env[prefix + 'BASE'] || '').replace(/\/+$/, '')
+  const keyEnv = String(env[prefix + 'KEY_ENV'] || '').trim()
+  const key = String(keyEnv ? (env[keyEnv] || '') : '').trim()
+  const rawModels = env[prefix + 'MODELS']
+  const models = String(rawModels || '').split(',').map((s) => s.trim()).filter(Boolean)
+  if (!base || !key || !models.length) {
+    console.warn(`[llm] 通道 ${id} 配置不全（需 ${prefix}BASE / ${prefix}KEY_ENV / ${prefix}MODELS），已跳过`)
+    return null
+  }
+  const t = PROVIDER_TEMPLATES[id] || {}
+  return {
+    base,
+    key,
+    models,
+    extraBody: t.extraBody && typeof t.extraBody === 'object' ? t.extraBody : null,
+    headers: t.headers && typeof t.headers === 'object' && !Array.isArray(t.headers) ? t.headers : null,
+    minimalBody: t.minimalBody === true,
+    noTools: t.noTools === true,
+  }
+}
+
+/** 解析 LLM_PROVIDERS（JSON 数组）形态的通道配置 */
+function fromLegacyJson(raw, env) {
+  try {
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr) || !arr.length) return []
+    return arr.map((p) => ({
+      base: String(p.base || '').replace(/\/+$/, ''),
+      key: String(p.keyEnv ? (env[p.keyEnv] || '') : (p.key || '')),
+      models: Array.isArray(p.models)
+        ? p.models.map(String).filter(Boolean)
+        : String(p.models || '').split(',').map((s) => s.trim()).filter(Boolean),
+      extraBody: p.extraBody && typeof p.extraBody === 'object' ? p.extraBody : null,
+      headers: p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers) ? p.headers : null,
+      minimalBody: p.minimalBody === true,
+      noTools: p.noTools === true,
+    })).filter((p) => p.base && p.key && p.models.length)
+  } catch (err) {
+    console.warn('[llm] LLM_PROVIDERS 解析失败: ' + String(err.message || err))
+    return []
+  }
+}
+
+/**
+ * 解析通道配置：浏览器手动优先级在前，服务端链在后。
+ * 服务端链：LLM_CHAIN（逗号分隔 ID）优先；未配置时读 LLM_PROVIDERS（JSON 数组）。
+ */
 export function normalizeProviders(env, browserProviders) {
   const merged = normalizeBrowserProviders(browserProviders)
-  if (env.LLM_PROVIDERS) {
-    try {
-      const raw = JSON.parse(env.LLM_PROVIDERS)
-      if (Array.isArray(raw) && raw.length) {
-        const list = raw.map((p) => ({
-          base: String(p.base || '').replace(/\/+$/, ''),
-          key: String(p.keyEnv ? (env[p.keyEnv] || '') : (p.key || '')),
-          models: Array.isArray(p.models)
-            ? p.models.map(String).filter(Boolean)
-            : String(p.models || '').split(',').map((s) => s.trim()).filter(Boolean),
-          extraBody: p.extraBody && typeof p.extraBody === 'object' ? p.extraBody : null,
-          headers: p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers) ? p.headers : null,
-          minimalBody: p.minimalBody === true,
-          noTools: p.noTools === true,
-        })).filter((p) => p.base && p.key && p.models.length)
-        return merged.concat(list)
-      }
-    } catch (err) {
-      console.warn('[llm] LLM_PROVIDERS 解析失败，回退旧配置: ' + String(err.message || err))
-    }
+  let serverChain = []
+
+  const ids = parseChain(env.LLM_CHAIN)
+  if (ids.length) {
+    serverChain = ids.map((id) => fromTemplate(id, env)).filter(Boolean)
+  } else if (env.LLM_PROVIDERS) {
+    serverChain = fromLegacyJson(env.LLM_PROVIDERS, env)
   }
-  const key = env.LLM_API_KEY
-  if (!key) return merged
-  return merged.concat([{
-    base: String(env.LLM_BASE || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, ''),
-    key,
-    models: String(env.LLM_MODELS || 'glm-4-flash').split(',').map((s) => s.trim()).filter(Boolean),
-    extraBody: null,
-  }])
+  return merged.concat(serverChain)
 }
 
 /** 通道 × 模型 展开为有序通道列表 */
@@ -196,7 +232,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent) {
   if (env.LLM_MAX_TOKENS && !(ch.extraBody && ch.extraBody.max_tokens)) {
     body.max_tokens = Math.max(1024, Number(env.LLM_MAX_TOKENS) || 4000)
   }
-  // extraBody 最后合并：可注入 provider 专有能力（如 bigmodel 原生 web_search 的 tools）
+  // extraBody 最后合并：可注入 provider 专有能力（如原生 web_search 的 tools）
   if (ch.extraBody) Object.assign(body, ch.extraBody)
 
   const t0 = Date.now()
@@ -266,11 +302,12 @@ function sleep(ms) {
 /** 通用 JSON 对话（无工具）：按 通道 → 模型 顺序降级，输出须通过 isValid 校验 */
 export async function chatJson(messages, env, isValid) {
   const channels = pickChannels(env)
-  if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS / LLM_API_KEY）')
+  if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS）')
   const check = typeof isValid === 'function' ? isValid : () => true
   let lastErr = ''
 
-  for (const ch of channels) {
+  for (let ci = 0; ci < channels.length; ci++) {
+    const ch = channels[ci]
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const { content, _model } = await chatOnce(ch, messages, null, env)
@@ -284,7 +321,7 @@ export async function chatJson(messages, env, isValid) {
         if (attempt === 0) await sleep(1200)
       }
     }
-    console.warn('[llm] 尝试失败，切换下一个: ' + lastErr.slice(0, 200))
+    console.warn(`[llm] 通道 ${ci + 1}/${channels.length} 失败，切换下一个: ` + lastErr.slice(0, 200))
   }
   throw new Error('LLM 所有通道均失败: ' + lastErr)
 }
@@ -316,11 +353,12 @@ export async function chatWithTools(messages, env, opt = {}) {
   const { tools = null, maxRounds = 5, isValid, onTool, onEvent } = opt
   const check = typeof isValid === 'function' ? isValid : () => true
   const channels = pickChannels(env, opt.providers)
-  if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS / LLM_API_KEY）')
+  if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS）')
   let lastErr = ''
   let allReasoning = ''
 
-  for (const ch of channels) {
+  for (let ci = 0; ci < channels.length; ci++) {
+    const ch = channels[ci]
     // noTools 通道（如知乎直答）跳过工具循环，直接纯推演，避免无谓的 400 降级开销
     let useTools = ch.noTools ? null : (tools && tools.length ? tools : null)
     let requireFirst = opt.forceFirstTool !== false   // 首轮强制工具调用；通道不支持时退回 auto
@@ -372,7 +410,7 @@ export async function chatWithTools(messages, env, opt = {}) {
         if (attempt === 0) await sleep(1200)
       }
     }
-    console.warn('[llm] 工具会话失败，切换通道: ' + lastErr.slice(0, 200))
+    console.warn(`[llm] 通道 ${ci + 1}/${channels.length} 工具会话失败，切换下一个: ` + lastErr.slice(0, 200))
   }
   throw new Error('LLM 所有通道均失败: ' + lastErr)
 }

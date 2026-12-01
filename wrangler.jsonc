@@ -34,39 +34,48 @@
 		"BACKFILL": "off",
 		/**
 		 * 知乎直答「舆情视角」增强轮开关：on 开启（需配置 ZHIHU_ACCESS_SECRET secret），off 关闭。
-		 * 开启后在催化推演的载体共振之后增加一轮知乎深度思考（zhida-thinking-1p5），
+		 * 开启后在催化推演的标的分析之后增加一轮知乎深度思考（模型由 LLM_ZHIDA_ROUND_MODELS 指定），
 		 * 从大众关注 / 舆情角度做定性判断，结果落在响应的 zhidaPerspective 字段；失败或跳过不阻塞主链路。
 		 */
 		"ZHIHU_PERSPECTIVE": "off",
-		"LLM_BASE": "https://open.bigmodel.cn/api/paas/v4",
-		"LLM_MODELS": "glm-4-flash-250414",
 		/**
-		 * LLM 多通道降级配置（JSON 字符串；按数组顺序尝试，未配置密钥的通道自动跳过）。
-		 * 格式：[{"base":接口根地址,"keyEnv":密钥变量名,"models":[模型ID]}]
-		 * base 填 OpenAI 兼容的「根地址」：以 https:// 开头、到版本号为止，
-		 *   不要带 /chat/completions（代码会自动拼），结尾也不要加 /。
-		 * 当前顺序：Groq qwen3.8-27b → 智谱 glm-4-flash-250414 → OpenRouter 免费模型兜底。
-		 * 未设置 GROQ_API_KEY / LLM_API_KEY secret 时，对应通道自动跳过。
-		 * qwen/qwen3.8-27b 为 Preview 模型，可能被下线；稳定替代为 openai/gpt-oss-120b。
-		 *
-		 * 若要把知乎直答作为通用推演通道，向数组追加一项（凭证 ZHIHU_ACCESS_SECRET 缺失时自动跳过）：
-		 *   {"base":"https://developer.zhihu.com/v1","keyEnv":"ZHIHU_ACCESS_SECRET","models":["zhida-thinking-1p5","zhida-fast-1p5"],"headers":{"X-Request-Timestamp":"{timestamp}"},"minimalBody":true,"noTools":true}
-		 * - headers 中的 {timestamp} 在每次请求时替换为秒级 Unix 时间戳（直答鉴权要求）。
-		 * - minimalBody：直答只保证 model/messages/stream，不带 tools/temperature/max_tokens。
-		 * - noTools：直答不做工具循环，按纯推演处理。role/content 上下文仅 fast/thinking 档支持。
+		 * LLM 通道链：逗号分隔的通道 ID，顺序即优先级；第一个失败后自动切下一个。
+		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
+		 *   moma       —— 移动云 glm-5.3（thinking 保持 enabled，需 MOVACLOUD_KEY）
+		 *   groq       —— Groq qwen/qwen3.8-27b（需 GROQ_API_KEY；Preview 可能被下线，稳定替代 openai/gpt-oss-120b）
+		 *   openrouter —— OpenRouter 免费模型 openrouter/free（需 OPENROUTER_API_KEY）
+		 *   zhida      —— 知乎直答 zhida-thinking-1p5（需 ZHIHU_ACCESS_SECRET；自定义鉴权头/精简请求体/无工具循环）
+		 * 每个通道的 url / key 变量名 / model 全部由配置提供（无模板默认值）：
+		 *   LLM_<ID>_BASE      OpenAI 兼容根地址
+		 *   LLM_<ID>_KEY_ENV   密钥变量名（线上 secret / 本地 .dev.vars），必填
+		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
+		 * 三项缺一则跳过该通道。能力特性（moma 的 thinking / zhida 的鉴权头等）由代码模板提供。
 		 */
-		"LLM_PROVIDERS": "[{\"base\":\"https://api.groq.com/openai/v1\",\"keyEnv\":\"GROQ_API_KEY\",\"models\":[\"qwen/qwen3.8-27b\"]},{\"base\":\"https://open.bigmodel.cn/api/paas/v4\",\"keyEnv\":\"LLM_API_KEY\",\"models\":[\"glm-4-flash-250414\"]},{\"base\":\"https://openrouter.ai/api/v1\",\"keyEnv\":\"OPENROUTER_API_KEY\",\"models\":[\"openrouter/free\"]}]"
+		"LLM_CHAIN": "groq,openrouter",
+		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
+		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
+		"LLM_GROQ_MODELS": "qwen/qwen3.8-27b",
+		"LLM_OPENROUTER_BASE": "https://openrouter.ai/api/v1",
+		"LLM_OPENROUTER_KEY_ENV": "OPENROUTER_API_KEY",
+		"LLM_OPENROUTER_MODELS": "openrouter/free",
+		/**
+		 * 独立路径（知乎舆情轮）：配置驱动，无硬编码默认值。
+		 * 简称消歧不单独配置，固定使用 LLM_CHAIN 最后一个通道的模型。
+		 */
+		"LLM_ZHIDA_ROUND_BASE": "https://developer.zhihu.com/v1",
+		"LLM_ZHIDA_ROUND_KEY_ENV": "ZHIHU_ACCESS_SECRET",
+		"LLM_ZHIDA_ROUND_MODELS": "zhida-thinking-1p5"
 	},
 	/**
 	 * 敏感凭证走 wrangler secret（不入库），本地开发用 .dev.vars 提供同名变量：
-	 *   GROQ_API_KEY       —— Groq Key（可选；未设置则跳过 Groq 通道，走智谱）
-	 *   LLM_API_KEY        —— 智谱兼容接口 Key
+	 *   MOVACLOUD_KEY      —— 移动云 Key（可选；LLM_CHAIN 含 moma 时需要）
+	 *   GROQ_API_KEY       —— Groq Key（可选；未设置则跳过 Groq 通道）
 	 *   OPENROUTER_API_KEY —— OpenRouter Key（可选；未设置则跳过 OpenRouter 通道）
 	 *   XINHUA_KEY      —— 新华财经 MCP Key
 	 *   DINGTALK_WEBHOOK —— 钉钉群机器人 Webhook（access_token 地址）
 	 *   DINGTALK_SECRET  —— 钉钉加签密钥（SEC 开头；用关键词模式则设 DINGTALK_KEYWORD）
 	 *   ZHIHU_ACCESS_SECRET —— 知乎直答 Access Secret（可选；舆情视角增强轮 / 通用推演通道用）
-	 * 部署命令：wrangler secret put LLM_API_KEY（其余同理）。详见 README。
+	 * 部署命令：wrangler secret put GROQ_API_KEY（其余同理）。详见 README。
 	 */
 	/**
 	 * MySQL（Hyperdrive 绑定）

@@ -1,20 +1,19 @@
 /**
- * 行业/概念板块成交额占比（近 N 个交易日）
+ * 行业/概念板块成交额占比（当日快照 + 历史累积趋势）
  *
- * 口径：
- *   - 板块成交额：东财板块日 K（secid 90.BKxxxx）的 amount
- *   - 全市场成交额：上证 1.000001 + 深证 0.399001 日 K 的 amount 之和
- *     （沿用「今日进度 · 量能图」的两市合计口径）
- *   - 占比 = 板块当日成交额 / 两市当日成交额 × 100%，按交易日对齐
+ * 口径（2026-12 改为当日快照方案）：
+ *   - 板块成交额：东财板块列表 clist 的 f6（当日成交额，元），只拉当日、不回拉历史日K
+ *   - 全市场成交额：上证 1.000001 + 深证 0.399001 当日日K amount 之和（沿用两市合计口径，不变）
+ *   - 占比 = 板块当日成交额 / 两市当日成交额 × 100%
+ *   - 趋势 series/delta/slope/upDays：由本表已存的历史快照逐日累积，不再向数据源回拉历史
  *
  * 快照结构（每日一行，按 trade_date 主键）：
  *   { date, days, marketAmount, generatedAt,
  *     industry: { count, boards: [...] },   // 仅二级行业（level=2）
  *     concept:  { count, boards: [...] } }  // 概念板块
  *
- * 一次 Cron 回补最近 BACKFILL_DAYS 个交易日（每个日期 upsert 一行），
- * 前端可按日期选择、按行业/概念与层级筛选、取 TOP20。
- * 写入只发生在 Cron；HTTP 读接口只读表内已有结果，不阻塞现拉。
+ * Cron 每日收盘后调用一次：取当日 → 读上一快照拼趋势 → upsert 当日一行。
+ * HTTP 读接口只读表内已有结果，不阻塞现拉。
  */
 
 import { createConnection } from 'mysql2/promise'
@@ -27,13 +26,8 @@ import { INDUSTRY_LEVELS } from './data/industry-levels.mjs'
 import { connectionOptions } from './kline.js'
 
 const DAYS = 20
-const HISTORY = 60
-const BACKFILL_DAYS = 20
-const CONCURRENCY = 12
-// 当日成交额下限（8 亿）：过滤僵尸板块，控制子请求数（约 400~500 个板块）
+// 当日成交额下限（8 亿）：过滤僵尸板块，避免噪声进入占比榜
 const MIN_TODAY_AMOUNT = 8e8
-// 近5日日均成交额下限（5 亿），过滤极小板块噪声
-const MIN_AVG_AMOUNT = 5e8
 
 const DDL =
   'CREATE TABLE IF NOT EXISTS sector_share (' +
@@ -65,24 +59,6 @@ async function connect(env) {
   return createConnection(opts)
 }
 
-function amountMap(bars) {
-  const map = new Map()
-  for (const bar of bars || []) {
-    const d = dateStr(bar.date)
-    const amt = Number(bar.amount)
-    if (amt > 0) map.set(d, amt)
-  }
-  return map
-}
-
-/** 两市每日成交额（按交易日对齐求和） */
-function marketSeries(shBars, szBars) {
-  const sh = amountMap(shBars)
-  const sz = amountMap(szBars)
-  const dates = [...sh.keys()].filter((d) => sz.has(d)).sort()
-  return dates.map((d) => ({ date: d, amount: sh.get(d) + sz.get(d) }))
-}
-
 /** 最小二乘斜率（每交易日变化量） */
 function linearSlope(ys) {
   const n = ys.length
@@ -108,60 +84,60 @@ async function retry(fn, label, min = 1, attempts = 5) {
   throw new Error(label + ' 取数失败（重试 ' + attempts + ' 次）')
 }
 
-/** 基础取数（各项独立重试，规避网络抖动） */
-async function fetchBase() {
+/**
+ * 只拉当日数据：板块当日成交额（clist f6）+ 两市当日成交额（指数当日日K）
+ * @returns {Promise<{date,marketAmount,boards:{industry:Array,concept:Array}}>}
+ */
+async function fetchTodayBase() {
   const industry = await retry(() => fetchIndustryBoards(), '行业板块列表')
   const concept = await retry(() => fetchConceptBoards(), '概念板块列表')
-  const sh = await retry(() => fetchDaily('1.000001', { limit: HISTORY, attempts: 3 }), '上证指数')
-  const sz = await retry(() => fetchDaily('0.399001', { limit: HISTORY, attempts: 3 }), '深证指数')
-  // 行业只取二级（L2）：一级太粗、三级太细；再按当日成交额过滤控制子请求数
+  // 分母口径不变：上证 + 深证两市合计；只取最新一根日K（当日），不回拉历史
+  const sh = await retry(() => fetchDaily('1.000001', { limit: 2, attempts: 3 }), '上证指数')
+  const sz = await retry(() => fetchDaily('0.399001', { limit: 2, attempts: 3 }), '深证指数')
+  const shLast = sh && sh.bars[sh.bars.length - 1]
+  const szLast = sz && sz.bars[sz.bars.length - 1]
+  if (!shLast || !szLast) throw new Error('两市指数当日行情缺失')
+  if (shLast.date !== szLast.date) throw new Error('两市指数日期不一致: ' + shLast.date + ' / ' + szLast.date)
+  const marketAmount = Number(shLast.amount) + Number(szLast.amount)
+  if (!(marketAmount > 0)) throw new Error('两市当日成交额异常')
+
+  // 行业只取二级（L2）：一级太粗、三级太细；按当日成交额过滤控制噪声
   const activeIndustry = industry.filter(
     (b) => INDUSTRY_LEVELS[b.code]?.level === 2 && Number(b.amount) >= MIN_TODAY_AMOUNT,
   )
   const activeConcept = concept.filter((b) => Number(b.amount) >= MIN_TODAY_AMOUNT)
   return {
+    date: dateStr(shLast.date),
+    marketAmount,
     boards: { industry: activeIndustry, concept: activeConcept },
-    market: marketSeries(sh.bars, sz.bars),
   }
 }
 
-/** 并发拉板块全历史日 K，返回 code → amountMap */
-async function fetchBoardHistory(boards) {
-  const maps = new Map()
-  let cursor = 0
-  async function worker() {
-    while (cursor < boards.length) {
-      const board = boards[cursor++]
-      try {
-        // 板块数多，单次取数不重试以控制 Workers 子请求总数
-        const data = await fetchDaily('90.' + board.code, { limit: HISTORY, attempts: 1 })
-        if (data) maps.set(board.code, amountMap(data.bars))
-      } catch { /* 单板块失败跳过 */ }
-    }
+/** 读取指定日期之前最近的一行快照（用于拼接历史趋势） */
+async function readPrevSnapshot(env, beforeDate) {
+  const conn = await connect(env)
+  try {
+    await conn.query(DDL)
+    const [rows] = await conn.query(
+      'SELECT payload FROM sector_share WHERE trade_date < ? ORDER BY trade_date DESC LIMIT 1',
+      [beforeDate],
+    )
+    return rows.length ? JSON.parse(rows[0].payload) : null
+  } finally {
+    try { await conn.end() } catch { /* 忽略关闭异常 */ }
   }
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, boards.length) }, () => worker()))
-  return maps
 }
 
-/** 计算某个板块截至 endIdx 的 20 日占比及趋势指标 */
-function boardMetrics(board, amtMap, dates, marketByDate, level) {
-  const shares = dates.map((d) => {
-    const total = marketByDate.get(d)
-    return total > 0 ? ((amtMap.get(d) || 0) / total) * 100 : null
-  })
-  if (shares.some((v) => v == null || !Number.isFinite(v))) return null
-
-  const tailDates = dates.slice(-5)
-  const avgAmount = tailDates.reduce((s, d) => s + (amtMap.get(d) || 0), 0) / tailDates.length
-  if (avgAmount < MIN_AVG_AMOUNT) return null
-
-  const latest = shares[shares.length - 1]
-  const prev = shares[shares.length - 2]
-  const head = shares.slice(0, 5).reduce((a, b) => a + b, 0) / 5
-  const tail = shares.slice(-5).reduce((a, b) => a + b, 0) / 5
+/** 由历史 series + 当日占比计算趋势指标 */
+function metricsOf(board, series, level) {
+  const latest = series[series.length - 1]
+  const prev = series.length >= 2 ? series[series.length - 2] : latest
+  const headLen = Math.min(5, series.length)
+  const tailLen = Math.min(5, series.length)
+  const head = series.slice(0, headLen).reduce((a, b) => a + b, 0) / headLen
+  const tail = series.slice(-tailLen).reduce((a, b) => a + b, 0) / tailLen
   let upDays = 0
-  for (let i = 1; i < shares.length; i++) if (shares[i] > shares[i - 1]) upDays++
-
+  for (let i = 1; i < series.length; i++) if (series[i] > series[i - 1]) upDays++
   return {
     code: board.code,
     name: board.name,
@@ -170,25 +146,35 @@ function boardMetrics(board, amtMap, dates, marketByDate, level) {
     prev: +prev.toFixed(3),
     delta: +(latest - prev).toFixed(3),
     tailHeadRatio: head > 0 ? +(tail / head).toFixed(3) : 0,
-    slope: +linearSlope(shares).toFixed(4),
+    slope: +linearSlope(series).toFixed(4),
     upDays,
-    avgAmount: Math.round(avgAmount),
-    series: shares.map((v) => +v.toFixed(3)),
+    avgAmount: Math.round(Number(board.amount) || 0), // 当日成交额（元）
+    series: series.map((v) => +v.toFixed(3)),
   }
 }
 
-/** 行业只取二级行业（L2）：一级太粗、三级太细；概念板块 level=0 全取 */
-function buildGroup(boards, histMaps, dates, marketByDate, isIndustry) {
+/**
+ * 构造单组榜单：当日占比 + 从上一快照拼接的历史趋势
+ * @param {Array} boards 当日活跃板块（含当日成交额 amount）
+ * @param {number} marketAmount 两市当日成交额
+ * @param {object} prevGroup 上一快照的对应分组（industry/concept）
+ */
+function buildGroup(boards, marketAmount, prevGroup, isIndustry) {
+  const prevBoards = new Map()
+  for (const b of (prevGroup && prevGroup.boards) || []) prevBoards.set(b.code, b)
   const out = []
   for (const board of boards) {
-    const amtMap = histMaps.get(board.code)
-    if (!amtMap) continue
+    if (!(marketAmount > 0)) continue
+    const latest = (Number(board.amount) / marketAmount) * 100
+    if (!Number.isFinite(latest) || latest <= 0) continue
     const level = isIndustry ? (INDUSTRY_LEVELS[board.code]?.level || 0) : 0
     if (isIndustry && level !== 2) continue
-    const m = boardMetrics(board, amtMap, dates, marketByDate, level)
-    if (m) out.push(m)
+    const prev = prevBoards.get(board.code)
+    const hist = Array.isArray(prev && prev.series) ? prev.series.slice(-(DAYS - 1)) : []
+    const series = hist.concat([latest])
+    out.push(metricsOf(board, series, level))
   }
-  out.sort((a, b) => b.latest - a.latest || a.code.localeCompare(b.code))
+  out.sort((a, b) => b.latest - a.latest || String(a.code).localeCompare(b.code))
   return {
     count: out.length,
     boards: out.map((r, i) => ({ rank: i + 1, ...r })),
@@ -196,55 +182,24 @@ function buildGroup(boards, histMaps, dates, marketByDate, isIndustry) {
 }
 
 /**
- * 现拉现算并回补最近 N 个交易日（Cron 调用）
- * @returns {Promise<Array>} snapshots 每个日期一个 payload
+ * 当日取数并生成一行快照（Cron 调用）
+ * @returns {Promise<Array>} 长度为 1 的 snapshots
  */
 export async function computeSectorSnapshots(env, opt = {}) {
-  const days = Math.max(5, Math.min(60, Number(opt.days) || DAYS))
-  const backfill = Math.max(1, Math.min(40, Number(opt.backfill) || BACKFILL_DAYS))
   const generatedAt = beijingNow()
-
-  const base = await fetchBase()
-  // 分批模式：只处理 [offset, offset+limit) 范围的板块，规避免费版 Workers 单请求 50 子请求上限
-  const offset = Math.max(0, Number(opt.offset) || 0)
-  const limit = opt.limit ? Math.max(1, Number(opt.limit)) : null
-  if (limit) {
-    base.boards.industry = base.boards.industry.slice(offset, offset + limit)
-    base.boards.concept = base.boards.concept.slice(offset, offset + limit)
-  }
-  // 市场序列在 fetchBase 中已按全历史拉齐，对多个日期复用同一份
-  const market = base.market
-  const need = days + backfill - 1
-  if (market.length < need) throw new Error('两市成交额历史不足 ' + need + ' 日')
-
-  const histMaps = {
-    industry: await fetchBoardHistory(base.boards.industry),
-    concept: await fetchBoardHistory(base.boards.concept),
-  }
-
-  const snapshots = []
-  const dates = market.map((x) => x.date)
-  const marketByDate = new Map(market.map((x) => [x.date, x.amount]))
-  // 回补：从最早可算日到最后一日，每个 endIdx 生成一个快照
-  const firstEnd = days - 1
-  const lastEnd = dates.length - 1
-  const startEnd = Math.max(firstEnd, lastEnd - backfill + 1)
-  for (let endIdx = startEnd; endIdx <= lastEnd; endIdx++) {
-    const slice = dates.slice(endIdx - days + 1, endIdx + 1)
-    const industry = buildGroup(base.boards.industry, histMaps.industry, slice, marketByDate, true)
-    const concept = buildGroup(base.boards.concept, histMaps.concept, slice, marketByDate, false)
-    if (industry.count < 5 && concept.count < 5) continue
-    snapshots.push({
-      date: dates[endIdx],
-      days,
-      marketAmount: Math.round(marketByDate.get(dates[endIdx]) || 0),
-      generatedAt,
-      industry,
-      concept,
-    })
-  }
-  if (!snapshots.length) throw new Error('未生成任何有效快照')
-  return snapshots
+  const base = await fetchTodayBase()
+  const prev = await readPrevSnapshot(env, base.date)
+  const industry = buildGroup(base.boards.industry, base.marketAmount, prev && prev.industry, true)
+  const concept = buildGroup(base.boards.concept, base.marketAmount, prev && prev.concept, false)
+  if (industry.count < 5 && concept.count < 5) throw new Error('当日有效板块不足，拒绝写入')
+  return [{
+    date: base.date,
+    days: DAYS,
+    marketAmount: Math.round(base.marketAmount),
+    generatedAt,
+    industry,
+    concept,
+  }]
 }
 
 /** 合并新旧板块：按 code 去重（新覆盖旧），按 latest 重排 rank/count */
@@ -266,7 +221,6 @@ export async function saveSectorSnapshots(env, snapshots, opt = {}) {
   const conn = await connect(env)
   try {
     await conn.query(DDL)
-    // 分批 merge：读取已有快照，把本批板块合并进去，避免覆盖掉其它批次的板块
     if (opt.merge) {
       const dates = valid.map((p) => p.date)
       const [existing] = await conn.query(
@@ -326,8 +280,7 @@ export async function listSectorDates(env, limit = 60) {
 }
 
 /**
- * POST /api/sector-share/refresh —— 手动回补（运维用，需 DXX_TOKEN 鉴权）
- * 线上出口 IP 不受本机限频影响，可即时刷新为最新二级行业数据。
+ * POST /api/sector-share/refresh —— 手动触发当日快照（运维用，需 DXX_TOKEN 鉴权）
  */
 export async function handleSectorRefresh(request, env, url) {
   if (request.method !== 'POST') {
@@ -339,18 +292,13 @@ export async function handleSectorRefresh(request, env, url) {
   }
   const started = Date.now()
   try {
-    // 分批模式：?offset=0&limit=40 —— 每次只拉一批板块，merge 到已有快照
-    const offset = Number(url && url.searchParams.get('offset')) || 0
-    const limit = Number(url && url.searchParams.get('limit')) || 0
-    const batched = limit > 0
-    const snapshots = await computeSectorSnapshots(env, batched ? { offset, limit } : {})
-    const rows = await saveSectorSnapshots(env, snapshots, { merge: batched })
+    const snapshots = await computeSectorSnapshots(env)
+    const rows = await saveSectorSnapshots(env, snapshots)
     const last = snapshots[snapshots.length - 1]
     return Response.json({
       ok: true, rows, date: last && last.date,
       industry: last && last.industry.count,
       concept: last && last.concept.count,
-      batched, offset, limit,
       elapsedMs: Date.now() - started,
     })
   } catch (err) {

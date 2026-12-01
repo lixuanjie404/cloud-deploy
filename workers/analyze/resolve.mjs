@@ -9,9 +9,6 @@
 import { suggestStocks, fetchCompanyProfile } from '../fetch/eastmoney.js'
 import { chatJson, normalizeProviders } from './llm.mjs'
 
-// 消歧优先用中文知识更强的免费模型，失败按序降级到默认通道
-const DISAMB_MODEL = 'baidu/ernie-5.5-flash-preview:free'
-
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length)
   let i = 0
@@ -52,8 +49,11 @@ async function disambiguate(pending, event, env) {
     { role: 'user', content: `待消歧条目：\n${JSON.stringify(items)}` },
   ]
   const providers = normalizeProviders(env)
-  if (env.OPENROUTER_API_KEY) {
-    providers.unshift({ base: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', models: [DISAMB_MODEL] })
+  // 消歧固定用 LLM_CHAIN 最后一个通道（不可单独配置）：把它提到最前作为消歧首选，
+  // 其余通道保留作降级。链为空时不改动。
+  if (providers.length > 1) {
+    const last = providers.pop()
+    providers.unshift(last)
   }
   const dEnv = { ...env, LLM_PROVIDERS: JSON.stringify(providers) }
   try {

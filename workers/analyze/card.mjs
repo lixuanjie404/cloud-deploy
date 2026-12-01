@@ -1,7 +1,7 @@
 /**
  * 催化卡片渲染（从 catalyst/card.mjs 平移，纯逻辑）
  */
-export function renderCard({ event, result, candidates, carrierAnalysis, sourceLegend, date }) {
+export function renderCard({ event, result, candidates, sourceLegend, date }) {
   const ev = result.event || {}
   const layers = result.layers || []
   const layerText = layers.map((l) => {
@@ -37,14 +37,6 @@ export function renderCard({ event, result, candidates, carrierAnalysis, sourceL
         s.evidence ? '  · 依据：' + s.evidence : '',
       ].filter(Boolean).join('\n')
     : ''
-  // 载体共振块（轮 B）：无数据时不占行
-  const carriers = Array.isArray(carrierAnalysis) ? carrierAnalysis : []
-  const carrierText = carriers.length
-    ? '载体共振（与网络热点）：\n' + carriers.map((c) =>
-        `  - ${c.target} — 共振 ${c.resonance != null ? c.resonance : '--'}（${c.stage || '--'}）` +
-        `${(c.matchedTopics || []).length ? ' ｜ 话题：' + c.matchedTopics.join('、') : ''}` +
-        `${c.risk ? ' ｜ 风险：' + c.risk : ''}`).join('\n')
-    : ''
   // 来源角标图例：与响应内 [H]/[T]/[P]/[W#] 对应
   const legend = Array.isArray(sourceLegend) ? sourceLegend : []
   const legendText = legend.length
@@ -67,8 +59,6 @@ export function renderCard({ event, result, candidates, carrierAnalysis, sourceL
     '',
     '候选标的（按确认状态排序）：',
     pickText,
-    '',
-    carrierText,
     '',
     legendText,
     '',

@@ -31,15 +31,21 @@ function json(body, status = 200, cache = 'no-store') {
 
 export function connectionOptions(env) {
   if (env.HYPERDRIVE && env.HYPERDRIVE.host) {
-    // Hyperdrive 绑定字段本身就是 mysql2 的连接参数，直接展开即可
+    // 逐字段取 mysql2 认识的连接参数。不要整对象展开：wrangler dev 注入的
+    // Hyperdrive 绑定可能带 connectionString 等非 mysql2 字段，展开会触发
+    // "Ignoring invalid configuration option passed to Connection" 警告。
+    const h = env.HYPERDRIVE
     const opts = {
-      ...env.HYPERDRIVE,
+      host: h.host,
+      port: Number(h.port) || 3306,
+      user: h.user,
+      password: h.password,
       disableEval: true,
       dateStrings: true,
       connectTimeout: 10000,
     }
     // 本地模拟的 Hyperdrive 绑定可能不带库名，用环境变量补上
-    const database = opts.database || env.DB_NAME || env.MYSQL_DATABASE
+    const database = h.database || env.DB_NAME || env.MYSQL_DATABASE
     if (database) opts.database = database
     return opts
   }

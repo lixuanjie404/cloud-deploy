@@ -37,8 +37,15 @@ export async function fetchDingTalk({ days = 1, maxItems = 200 } = {}) {
       url: '',
     })).filter((e) => e.content)
   } catch (err) {
-    console.error(`[sources] 钉钉群读取失败: ${String(err.message || err).slice(0, 200)}`)
-    return []
+    // execFile 的 err.message 只有 "Command failed: <命令>"，真实原因在 stderr。
+    // 完整打印，避免把「命令执行失败」误当成「无新消息」。
+    const stderr = String(err.stderr || '').trim()
+    const detail = stderr || String(err.message || err)
+    console.error(`[sources] 钉钉群读取失败（dws CLI 执行失败）: ${detail.slice(0, 1500)}`)
+    if (/Access is denied|EPERM|EACCES|\.dws/i.test(detail)) {
+      console.error('[sources] 提示：dws 需要访问用户主目录的 .dws（token/日志/锁）。在受限环境（如 CodeBuddy 沙箱）中会被拦截，请在本机终端直接运行，或以绕过沙箱的方式执行。')
+    }
+    throw err
   }
 }
 
@@ -145,7 +152,10 @@ export async function fetchXinhua({ days = 3, limit = 30 } = {}) {
 
 export async function collectEvents({ days = 1, limit = 30, sources = 'both' } = {}) {
   const tasks = []
-  if (sources === 'both' || sources === 'dingtalk') tasks.push(fetchDingTalk({ days }))
+  // fetchDingTalk 失败时抛错；事件源聚合需容错，单源失败不影响另一源
+  if (sources === 'both' || sources === 'dingtalk') {
+    tasks.push(fetchDingTalk({ days }).catch(() => []))
+  }
   if (sources === 'both' || sources === 'xinhua') tasks.push(fetchXinhua({ days, limit }))
   const groups = await Promise.all(tasks)
   const seen = new Set()

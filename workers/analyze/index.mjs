@@ -4,13 +4,13 @@
  *
  * 流程：东财概念板块 → 事件分类 → LLM 推演 → 板块名匹配 → 成分股+资金确认 → 卡片渲染
  * 分析完成后异步补拉标的日K并入库（ctx.waitUntil，不阻塞响应）。
- * 凭证走 env（LLM_API_KEY 等），推送另见 push.js。
+ * 凭证走 env（LLM_PROVIDERS 指向的 secret），推送另见 push.js。
  *
  * runPipeline 是纯分析流水线，同步接口与异步任务队列（queue.mjs）共用。
  */
 import { fetchConceptBoards, stockSecid } from '../fetch/eastmoney.js'
-import { classifyEvent, buildMessages, withToolGuidance, buildCarrierMessages, FALLBACK_BOARDS } from './templates.mjs'
-import { reasonEvent, chatWithTools } from './llm.mjs'
+import { classifyEvent, buildMessages, withToolGuidance, FALLBACK_BOARDS } from './templates.mjs'
+import { reasonEvent } from './llm.mjs'
 import { matchBoard, mapAndConfirm, marketData } from './mapping.mjs'
 import { renderCard } from './card.mjs'
 import { eventKey, readAnalysisCache, writeAnalysisCache } from './cache.mjs'
@@ -42,21 +42,6 @@ function collectCodes(candidates, mentioned) {
     if (/^\d{6}$/.test(code)) seen.add(code)
   }
   return [...seen]
-}
-
-/**
- * 轮 B（载体共振）专用快速通道：辅助分析无需推理模型，优先走 flash 通道，
- * 失败再按 env 链降级（含 glm-5.3），保证结果可用性。
- */
-function fastProviders(env) {
-  const out = []
-  if (env.LLM_API_KEY) {
-    out.push({ base: 'https://open.bigmodel.cn/api/paas/v4', key: env.LLM_API_KEY, models: ['glm-4-flash-250414'] })
-  }
-  if (env.OPENROUTER_API_KEY) {
-    out.push({ base: 'https://openrouter.ai/api/v1', key: env.OPENROUTER_API_KEY, models: ['deepseek/deepseek-chat'] })
-  }
-  return out
 }
 
 /** 异步补拉日K并落表（复用 cron 的 pullOne，失败仅记日志） */
@@ -160,27 +145,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent) {
   mark('mapAndConfirm(标的映射)', 'mapping')
   await check()
 
-  // 4.5 轮 B：情绪载体 × 网络热门话题共振（独立降级，失败给空数组不阻塞卡片）
-  step('llmB', '载体共振分析（轮 B）')
-  let carrierAnalysis = []
-  try {
-    const carrierMsgs = buildCarrierMessages({ layers: result.layers, candidates, sentiment: result.sentiment })
-    const carrier = await chatWithTools(carrierMsgs, env, {
-      tools,
-      maxRounds: 2,
-      isValid: (p) => Array.isArray(p.carrierAnalysis),
-      onTool,
-      onEvent,
-      providers: providers && providers.length ? providers : fastProviders(env),
-      forceFirstTool: false,
-    })
-    carrierAnalysis = carrier.parsed.carrierAnalysis.slice(0, 8)
-  } catch (err) {
-    console.log('[analyze] 载体共振失败，跳过:', String(err.message || err).slice(0, 120))
-  }
-  mark('LLM-B(载体共振)', 'llmB')
-
-  // 4.6 知乎深度视角（可选增强：大众关注 / 舆情定性判断）
+  // 4.5 知乎深度视角（可选增强：大众关注 / 舆情定性判断）
   // 凭证未配置或开关未开启时跳过；失败不阻塞主链路。
   step('zhida', '知乎舆情视角')
   let zhidaPerspective = null
@@ -201,12 +166,11 @@ export async function runPipeline(event, env, providers, onCheck, onEvent) {
     falsifier: result.falsifier || '',
     confidence: result.confidence,
     sentiment: result.sentiment || null,
-    carrierAnalysis,
     zhidaPerspective,
     sourceLegend: legendArr,
     candidates,
     model: result._model || '',
-    card: renderCard({ event, result, candidates, carrierAnalysis, sourceLegend: legendArr, date: todayStr() }),
+    card: renderCard({ event, result, candidates, sourceLegend: legendArr, date: todayStr() }),
   }
   step('cache', '写入分析结果')
   await writeAnalysisCache(env, key, data)

@@ -1,20 +1,15 @@
 /**
  * 知乎直答通道 —— 催化推演的「大众关注 / 舆情」视角增强
  *
- * POST https://developer.zhihu.com/v1/chat/completions
- * 鉴权：Authorization: Bearer <ZHIHU_ACCESS_SECRET> + X-Request-Timestamp: <unix_seconds>
+ * 鉴权：Authorization: Bearer <key> + X-Request-Timestamp: <unix_seconds>
  * 仅保证 model / messages / stream 三字段；reasoning_content 为深度思考过程（不关闭）。
  *
- * 定位：可选增强轮。凭证缺失或未开启开关时优雅跳过，不影响钉钉 / 新华主链路。
+ * 配置驱动（无硬编码 URL / key / model）：
+ *   LLM_ZHIDA_ROUND_BASE     直答根地址
+ *   LLM_ZHIDA_ROUND_KEY_ENV  密钥变量名（线上 secret / 本地 .dev.vars）
+ *   LLM_ZHIDA_ROUND_MODELS   模型列表（逗号分隔，取第一个）
+ * 定位：可选增强轮。配置缺失或未开启开关时优雅跳过，不影响主链路。
  */
-
-const ZHIDA_BASE = 'https://developer.zhihu.com/v1'
-
-export const ZHIDA_MODELS = {
-  fast: 'zhida-fast-1p5',
-  thinking: 'zhida-thinking-1p5',
-  agent: 'zhida-agent',
-}
 
 /** 从模型输出抠出首个 JSON 对象（直答不保证 response_format，靠 prompt 约束） */
 function extractJson(text) {
@@ -48,12 +43,18 @@ function extractJson(text) {
  * 调用知乎直答（非流式，采集 reasoning_content）。
  * @returns {{available:true, content, reasoning, model, finish, ms} | {available:false, reason}}
  */
-export async function zhidaChat(env, { model = ZHIDA_MODELS.thinking, messages, timeout } = {}) {
-  const secret = env.ZHIHU_ACCESS_SECRET
-  if (!secret) return { available: false, reason: '未配置 ZHIHU_ACCESS_SECRET' }
+export async function zhidaChat(env, { model, messages, timeout } = {}) {
+  const base = String(env.LLM_ZHIDA_ROUND_BASE || '').replace(/\/+$/, '')
+  const keyEnv = String(env.LLM_ZHIDA_ROUND_KEY_ENV || '').trim()
+  const secret = String(keyEnv ? (env[keyEnv] || '') : '').trim()
+  const models = String(env.LLM_ZHIDA_ROUND_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean)
+  const useModel = String(model || models[0] || '').trim()
+  if (!base) return { available: false, reason: '未配置 LLM_ZHIDA_ROUND_BASE' }
+  if (!secret) return { available: false, reason: '未配置 LLM_ZHIDA_ROUND_KEY_ENV 指向的密钥' }
+  if (!useModel) return { available: false, reason: '未配置 LLM_ZHIDA_ROUND_MODELS' }
   if (!Array.isArray(messages) || !messages.length) return { available: false, reason: 'messages 为空' }
   const t0 = Date.now()
-  const res = await fetch(ZHIDA_BASE + '/chat/completions', {
+  const res = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + secret,
@@ -61,7 +62,7 @@ export async function zhidaChat(env, { model = ZHIDA_MODELS.thinking, messages, 
       'X-Request-Timestamp': String(Math.floor(Date.now() / 1000)),
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ model, messages, stream: false }),
+    body: JSON.stringify({ model: useModel, messages, stream: false }),
     signal: AbortSignal.timeout(timeout || Number(env.LLM_TIMEOUT || 300000)),
   })
   if (!res.ok) {
@@ -103,8 +104,9 @@ function candidateSummary(candidates) {
  * 严格不编造行情数字，只输出舆情判断，供交叉验证与展示。
  */
 export async function analyzeZhidaPerspective({ event, layers, candidates, env, onEvent }) {
-  const secret = env.ZHIHU_ACCESS_SECRET
-  if (!secret) return { enabled: false, reason: '未配置 ZHIHU_ACCESS_SECRET' }
+  if (!env.LLM_ZHIDA_ROUND_BASE || !env.LLM_ZHIDA_ROUND_MODELS) {
+    return { enabled: false, reason: '未配置 LLM_ZHIDA_ROUND_BASE / LLM_ZHIDA_ROUND_MODELS' }
+  }
   if (String(env.ZHIHU_PERSPECTIVE || 'off') !== 'on') return { enabled: false, reason: '未开启 ZHIHU_PERSPECTIVE' }
 
   const emit = (type, payload) => {
@@ -137,7 +139,6 @@ export async function analyzeZhidaPerspective({ event, layers, candidates, env, 
   ].join('\n')
 
   const out = await zhidaChat(env, {
-    model: ZHIDA_MODELS.thinking,
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
     timeout: Number(env.ZHIHU_TIMEOUT || env.LLM_TIMEOUT || 300000),
   })

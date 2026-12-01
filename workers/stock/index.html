@@ -1972,8 +1972,8 @@
     </div>
     <div class="cmp-hint">
       <div><b>API 地址</b>填 OpenAI 兼容的「根地址」：以 <code>https://</code> 开头、写到版本号为止，<b>不要</b>带 <code>/chat/completions</code>（程序自动拼）、结尾<b>不要</b>加 <code>/</code>。</div>
-      <div>常用：Groq <code>https://api.groq.com/openai/v1</code>（模型 <code>qwen/qwen3.8-27b</code>）· 智谱 <code>https://open.bigmodel.cn/api/paas/v4</code> · OpenRouter <code>https://openrouter.ai/api/v1</code> · 移动云 <code>https://moma.cmecloud.cn/v1</code>。</div>
-      <div>key/models 为空的通道会被跳过；未配置任何通道时使用服务端默认链：Groq qwen3.8-27b → 智谱 glm-4 → OpenRouter。密钥仅存浏览器 localStorage，随分析请求发送，服务端不落库。</div>
+      <div>常用：Groq <code>https://api.groq.com/openai/v1</code>（模型 <code>qwen/qwen3.8-27b</code>）· OpenRouter <code>https://openrouter.ai/api/v1</code> · 移动云 <code>https://moma.cmecloud.cn/v1</code>。</div>
+      <div>服务端默认链由 <code>LLM_CHAIN</code> 配置（逗号分隔的通道 ID，如 <code>groq,openrouter</code>），第一个失败自动切下一个；这里手动配置的通道优先于服务端链。密钥仅存浏览器 localStorage，随分析请求发送，服务端不落库。</div>
     </div>
   </div>
   <div class="cat-body">
@@ -4033,7 +4033,7 @@
     const box = document.getElementById('catModelRows')
     box.innerHTML = ''
     if (!catModelRows.length) {
-      box.innerHTML = '<div class="cat-empty">未配置 —— 使用服务端默认链（Groq qwen3.8-27b → 智谱 glm-4 → OpenRouter）</div>'
+      box.innerHTML = '<div class="cat-empty">未配置 —— 使用服务端默认链（Groq qwen3.8-27b → OpenRouter）</div>'
       return
     }
     catModelRows.forEach(function (p, i) {
@@ -4265,17 +4265,6 @@
         ((s.keyPosts || []).length ? ' ｜ 话题：' + withRefs(s.keyPosts.slice(0, 5).join('、'), legendMap) : '') +
         (s.evidence ? ' ｜ 依据：' + withRefs(s.evidence, legendMap) : '') + '</div>'
       : ''
-    // 载体共振块（轮 B 产出；无数据不占行）
-    const carriers = d.carrierAnalysis || []
-    const carrierBlock = carriers.length
-      ? '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">载体共振（与网络热点）</h4><ul>' +
-        carriers.map(function (c) {
-          return '<li>' + catEsc(c.target) + ' — 共振 ' + (c.resonance != null ? catEsc(c.resonance) : '--') +
-            '（' + catEsc(c.stage || '--') + '）' +
-            ((c.matchedTopics || []).length ? '｜话题：' + withRefs(c.matchedTopics.join('、'), legendMap) : '') +
-            (c.risk ? '｜风险：' + withRefs(c.risk, legendMap) : '') + '</li>'
-        }).join('') + '</ul>'
-      : ''
     // 知乎舆情视角块（可选增强轮；未启用 / 失败时不占行）
     const zp = d.zhidaPerspective || null
     const zhidaBlock = zp && zp.enabled && !zp.error
@@ -4307,7 +4296,6 @@
       stockBlock +
       '<div class="cat-falsifier">逻辑削弱条件：' + catEsc(d.falsifier || '未给出') + '</div>' +
       '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">候选标的（按资金确认状态）</h4>' + table +
-      carrierBlock +
       zhidaBlock +
       legendBlock +
       '<div class="cat-falsifier">模型：' + catEsc(d.model || '') +

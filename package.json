@@ -22,7 +22,9 @@
     "//vars:seal": "改完 .dev.vars 后重新加密入库（每次改配置后必做）",
     "vars:seal": "node scripts/dev-vars.mjs seal",
     "//vars:check": "提交前比对 .dev.vars 与 .dev.vars.enc 是否同步（无需口令，hook 自动调用）",
-    "vars:check": "node scripts/check-vars-sync.mjs"
+    "vars:check": "node scripts/check-vars-sync.mjs",
+    "//secrets:push": "把 .dev.vars 里的密钥推送到线上 Worker（wrangler secret put）",
+    "secrets:push": "node scripts/push-secrets.mjs"
   },
   "dependencies": {
     "compression": "^1.8.0",

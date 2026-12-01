@@ -67,6 +67,8 @@
    ```
    按 `message_id` 去重、幂等，数据落 `dingtalk_message` 表。依赖本机 `dws` CLI（钉钉 OAuth），只能在本机运行；如需定时同步，用本机计划任务/cron 周期调用。
 
+   > 在受限环境（如 CodeBuddy 沙箱）中运行时，dws 访问用户主目录 `.dws`（token/日志/锁）会被拦截，报 `open ...\.dws\.data.lock: Access is denied`。此时脚本会打印真实错误并明确失败，**不会误报"无新消息"**。请在本机终端直接运行，或以绕过沙箱的方式执行。
+
 配置加载规则（见 `scripts/config.mjs`）：**环境变量 > 上一层配置文件 > 内置默认值**；也可用 `CLOUD_DEPLOY_CONFIG` 环境变量指定配置文件绝对路径。
 
 > 数据库是可选的：无数据库时候选池/因子等功能仍可运行（K 线现拉东财）；`/api/db/*`、Cron 落表、分析缓存需要数据库。
@@ -77,7 +79,7 @@
 
 **1. 一次性配置敏感凭证**（wrangler secret，加密存储、不入库）：
 ```bash
-npx wrangler secret put LLM_API_KEY        # 智谱兼容接口 Key
+npx wrangler secret put GROQ_API_KEY       # Groq Key（可选）
 npx wrangler secret put OPENROUTER_API_KEY # OpenRouter Key（可选）
 npx wrangler secret put XINHUA_KEY         # 新华财经 MCP Key
 npx wrangler secret put DINGTALK_WEBHOOK   # 钉钉群机器人 Webhook 地址
@@ -85,6 +87,15 @@ npx wrangler secret put DINGTALK_SECRET    # 钉钉加签密钥（SEC 开头）
 npx wrangler secret put ZHIHU_ACCESS_SECRET # 知乎直答 Access Secret（可选，舆情视角增强用）
 ```
 > 钉钉若用"自定义关键词"模式，改设 `DINGTALK_KEYWORD` 而非 `DINGTALK_SECRET`。
+
+**一键推送**：本机 `.dev.vars` 已填好密钥时，可批量推送到线上，密钥经 stdin 传递、不打印：
+
+```bash
+npm run secrets:push                                   # 推送全部已配置的 secret
+npm run secrets:push -- GROQ_API_KEY OPENROUTER_API_KEY # 只推送指定项
+```
+
+推送清单：`GROQ_API_KEY` / `OPENROUTER_API_KEY` / `MOVACLOUD_KEY` / `XINHUA_KEY` / `DINGTALK_WEBHOOK` / `DINGTALK_SECRET` / `DXX_TOKEN` / `ZHIHU_ACCESS_SECRET`。`.dev.vars` 里为空的项自动跳过。`LLM_CHAIN` / `LLM_*_BASE` / `LLM_*_MODELS` 等非敏感配置在 `wrangler.jsonc`，部署即生效，无需推送。
 
 **2. 部署**：
 ```bash
@@ -98,16 +109,50 @@ npm run deploy
 
 ### LLM 通道
 
-非敏感通道配置在 `wrangler.jsonc` 的 `LLM_PROVIDERS`（JSON 数组，按序降级，未配置密钥的通道自动跳过）：
+通道链配置在 `wrangler.jsonc` 的 `LLM_CHAIN`（逗号分隔的通道 ID，**顺序即优先级**；第一个失败后自动切下一个）：
 
-1. 智谱 `glm-4-flash-250414`（`LLM_API_KEY`）——主通道，账户需有可用余额
-2. OpenRouter 免费模型 `openrouter/free`（`OPENROUTER_API_KEY`）——兜底
+```
+LLM_CHAIN=groq,openrouter
+```
 
-简称消歧优先使用 OpenRouter 的 `baidu/ernie-5.5-flash-preview:free`（中文知识更强），失败按序降级到上述通道。OpenRouter 免费模型有 50 次/天限额（账户累计充值 $10 后升到 1000 次/天），失败请求也计数，详见 OpenRouter 官方文档。
+每个通道的 **url / key 变量名 / model 全部由配置提供**（无模板默认值），缺任一项即跳过该通道：
+
+```dotenv
+LLM_GROQ_BASE=https://api.groq.com/openai/v1
+LLM_GROQ_KEY_ENV=GROQ_API_KEY          # 变量名，真实 key 走 wrangler secret / 本地 .dev.vars
+LLM_GROQ_MODELS=qwen/qwen3.8-27b
+LLM_OPENROUTER_BASE=https://openrouter.ai/api/v1
+LLM_OPENROUTER_KEY_ENV=OPENROUTER_API_KEY
+LLM_OPENROUTER_MODELS=openrouter/free
+```
+
+`<ID>` 对应 `LLM_CHAIN` 里的通道 ID（大写），三个变量含义：
+
+| 变量 | 说明 |
+|---|---|
+| `LLM_<ID>_BASE` | OpenAI 兼容根地址（到版本号为止，不带 `/chat/completions`） |
+| `LLM_<ID>_KEY_ENV` | 密钥变量名（线上指向 wrangler secret，本地指向 `.dev.vars` 里的变量） |
+| `LLM_<ID>_MODELS` | 逗号分隔的模型列表 |
+
+可选 ID 及能力特性（`workers/analyze/providers.mjs`）：
+
+| ID | 能力特性 |
+|---|---|
+| `moma` | 移动云深度思考，thinking 保持 enabled |
+| `groq` | 快通道（Preview 可能被下线，稳定替代 `openai/gpt-oss-120b`） |
+| `openrouter` | 免费模型兜底 |
+| `zhida` | 知乎直答（自定义鉴权头 / 精简请求体） |
+
+- 能力特性（thinking / 鉴权头 / 精简请求体）由代码模板固定，不暴露配置覆盖，防止误关思考能力或破坏鉴权。
+- OpenRouter 免费模型有 50 次/天限额（账户累计充值 $10 后升到 1000 次/天），失败请求也计数，详见 OpenRouter 官方文档。
+
+**独立 LLM 路径**：除主推演链外，还有一条独立调用路径——知乎舆情轮，由 `LLM_ZHIDA_ROUND_*`（`BASE / KEY_ENV / MODELS` 三件套）配置，配合 `ZHIHU_PERSPECTIVE` 开关。
+
+**简称消歧不单独配置**：多候选公司消歧固定使用 `LLM_CHAIN` 最后一个通道的模型（通常是兜底/免费模型）。
 
 ### 知乎直答（舆情视角增强，可选）
 
-在催化推演的载体共振之后增加一轮深度思考，从大众关注 / 舆情角度给出定性判断，结果落在响应的 `zhidaPerspective` 字段。未配置凭证或开关关闭时自动跳过，不影响主链路。
+在催化推演的标的分析之后增加一轮深度思考，从大众关注 / 舆情角度给出定性判断，结果落在响应的 `zhidaPerspective` 字段。未配置凭证或开关关闭时自动跳过，不影响主链路。
 
 **1. 取得凭证**
 
@@ -137,7 +182,7 @@ ZHIHU_PERSPECTIVE=on
 # ZHIHU_TIMEOUT=300000   # 可选，毫秒；缺省沿用 LLM_TIMEOUT
 ```
 
-`npm run dev` 后即可在本地响应中看到 `zhidaPerspective`。若只想本地开启、不影响线上，用 `.dev.vars` 覆盖开关即可，**不要改 `wrangler.jsonc`**。改完 `.dev.vars` 记得 `npm run vars:seal` 更新加密文件，否则新机器解出的仍是旧配置。
+`npm run dev` 后即可在本地响应中看到 `zhidaPerspective`。若只想本地开启、不影响线上，用 `.dev.vars` 覆盖开关即可，**不要改 `wrangler.jsonc`**。改完 `.dev.vars` 记得 `npm run vars:seal` 更新加密文件，否则新机器解出的不是最新配置。
 
 **4. 验证**
 
@@ -154,15 +199,17 @@ curl -s -X POST 'http://127.0.0.1:8787/api/analyze' \
 
 **5. 可选：作为通用推演通道**
 
-如需让直答参与主推演（而不只是舆情轮），向 `wrangler.jsonc` 的 `LLM_PROVIDERS` 数组追加一项：
+如需让直答参与主推演（而不只是舆情轮），在 `LLM_CHAIN` 加 `zhida`，并按配置驱动规则填三项：
 
-```json
-{"base":"https://developer.zhihu.com/v1","keyEnv":"ZHIHU_ACCESS_SECRET","models":["zhida-thinking-1p5","zhida-fast-1p5"],"headers":{"X-Request-Timestamp":"{timestamp}"},"minimalBody":true,"noTools":true}
+```
+LLM_CHAIN=groq,openrouter,zhida
+LLM_ZHIDA_ROUND_BASE=https://developer.zhihu.com/v1
+LLM_ZHIDA_ROUND_KEY_ENV=ZHIHU_ACCESS_SECRET
+LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
 ```
 
-- `{timestamp}`：每次请求自动替换为秒级 Unix 时间戳（直答鉴权要求）
-- `minimalBody`：只发直答保证的 `model/messages/stream`
-- `noTools`：跳过工具循环，按纯推演处理；`role/content` 上下文仅 fast / thinking 档支持
+- `zhida` 的能力特性（鉴权头 `{timestamp}` / 精简请求体 / 无工具循环）由 `workers/analyze/providers.mjs` 模板固定，不需配置
+- 本地需在 `.dev.vars` 填 `ZHIHU_ACCESS_SECRET`，线上走 `wrangler secret put ZHIHU_ACCESS_SECRET`
 
 ## API 一览
 

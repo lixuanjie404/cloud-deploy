@@ -133,8 +133,7 @@ npm run dev
 
 1. **预取情绪包**（`tools.mjs prefetchSentiment`，并行、失败不阻塞）：hot_stock 四源聚合 + 涨停原因/板块涨幅聚合，拼成 hotText/topicsText 注入轮 A user。
 2. **轮 A**（推演 + 消息网络情绪）：`chatWithTools` 按 OpenAI 兼容 tools 协议循环；**首轮 tool_choice=required 强制至少一次工具调用**（防弱模型跳过工具直接编造；通道不支持 required 时自动退回 auto，不支持 tools 时去 tools 退化纯推演）。输出在原 schema 上增 sentiment 块（heatLevel/bias/momentum/keyPosts/evidence）与层内 onlineSignal。
-3. **轮 B**（情绪载体×热门话题共振）：映射确认后用 `buildCarrierMessages` 二次会话，输出 carrierAnalysis[]（resonance/stage/matchedTopics/risk）；独立降级，失败给空数组。
-4. 展示：card.mjs 与弹窗 renderCatDetail 各增“网络情绪/载体共振”区块；无数据不占行。
+3. 展示：card.mjs 与弹窗 renderCatDetail 各增“网络情绪”区块；无数据不占行。
 
 工具（`workers/analyze/tools.mjs`）：get_hot_stocks（hot_stock 多源聚合，5min 缓存）、get_stock_heat（人气排名+连板/炸板）、get_hot_topics（涨停原因计数+概念板块涨幅榜，fetchConceptBoards 已补 changePct 字段）、search_web（联网搜索，默认未配置不暴露，配置 SEARCH_PROVIDER/SEARCH_API_KEY 后启用）。硬性纪律：sentiment 无数据时整块 null 禁止编造；网络情绪只调整 confidence 与提示风险，禁止改变 layers 方向（templates.mjs 约束 7）。
 
@@ -175,7 +174,7 @@ npm run dev
 - `mysql2` 需 ≥ 3.13.0，且必须 `disableEval: true`（Workers 无 eval，结果超过 100 列时 mysql2 会走 eval 解析）。
 - 源库侧连接数：每个 Hyperdrive 配置约 20（Free）/ 100（Paid），池最小 5；Worker 到 Hyperdrive 的并发连接不设限。
 - 查询缓存默认开启：`max_age` 60s、`stale_while_revalidate` 15s，最长可调到 1h。
-- 本地开发：实测 wrangler 4.20.5 在未配 `localConnectionString` 时 `wrangler dev` 会直接报错退出；需设环境变量 `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`（旧文档写的 `CLOUDFLARE_` 前缀在本版本不生效），或在 `wrangler.jsonc` 的 hyperdrive 段补 `localConnectionString`。报错文案写 "Postgres" 是 wrangler 的通用模板，本项目用 `mysql://` 即可（miniflare 同时支持 postgres 与 mysql），不必装 Postgres。该变量由 wrangler 进程从 shell / `.env` 读取，写进 `.dev.vars` 无效。`npm run dev` / `npm start` 已改为 `scripts/wrangler-dev.mjs`，它从 `.dev.vars` 的 `MYSQL_*`（或 `DB_*`）自动拼连接串注入，无需手工设置、也不会把口令写进受版本控制的文件；直接跑 `npx wrangler dev` 仍需自己设变量。本机 `curl 127.0.0.1:8787` 需加 `--noproxy '*'`，否则请求会被系统代理拦走。`wrangler dev --remote` 不使用它。
+- 本地开发：实测 wrangler 4.20.5 在未配 `localConnectionString` 时 `wrangler dev` 会直接报错退出；需设环境变量 `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`（本项目 wrangler 4.20.5 用此前缀），或在 `wrangler.jsonc` 的 hyperdrive 段补 `localConnectionString`。报错文案写 "Postgres" 是 wrangler 的通用模板，本项目用 `mysql://` 即可（miniflare 同时支持 postgres 与 mysql），不必装 Postgres。该变量由 wrangler 进程从 shell / `.env` 读取，写进 `.dev.vars` 无效。`npm run dev` / `npm start` 已改为 `scripts/wrangler-dev.mjs`，它从 `.dev.vars` 的 `MYSQL_*`（或 `DB_*`）自动拼连接串注入，无需手工设置、也不会把口令写进受版本控制的文件；直接跑 `npx wrangler dev` 仍需自己设变量。本机 `curl 127.0.0.1:8787` 需加 `--noproxy '*'`，否则请求会被系统代理拦走。`wrangler dev --remote` 不使用它。
 - 直连回退（`DB_*`）仅供本地调试，当前**不校验证书**；生产请走 Hyperdrive。
 
 ## 配置

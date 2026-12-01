@@ -39,19 +39,38 @@ MYSQL_DATABASE=market
 DB_TABLES=
 
 # 三、LLM 通道（AI 催化分析，线上走 wrangler secret，本地写这里）
-#   通道顺序与模型见 wrangler.jsonc 的 LLM_PROVIDERS（数组顺序即优先级）：
-#   1) Groq qwen/qwen3.8-27b —— GROQ_API_KEY，未填自动跳过
-#   2) 智谱 glm-4-flash-250414 —— LLM_API_KEY，未填自动跳过
-#   3) OpenRouter 免费模型（openrouter/free）—— OPENROUTER_API_KEY
-#   API 地址格式：OpenAI 兼容根地址，以 https:// 开头、到版本号为止，
-#   不带 /chat/completions、结尾不加 /。例：https://api.groq.com/openai/v1
+#   LLM_CHAIN 是逗号分隔的通道 ID，顺序即优先级：第一个失败（额度/网络/输出非法）自动切下一个，
+#   每个通道最多重试 2 次。每个通道的 url/key/model 全部由配置提供（无模板默认）：
+#     LLM_<ID>_BASE      OpenAI 兼容根地址（必填）
+#     LLM_<ID>_KEY_ENV   密钥变量名（指向下面某个 KEY 变量；线上走 wrangler secret），必填
+#     LLM_<ID>_MODELS    逗号分隔模型列表（必填）
+#   三项缺一则跳过该通道。能力特性（moma thinking / zhida 鉴权头）由代码模板提供。
+#   可选 ID：moma / groq / openrouter / zhida。
+LLM_CHAIN=moma,openrouter
+LLM_MOMA_BASE=https://moma.cmecloud.cn/v1
+LLM_MOMA_KEY_ENV=MOVACLOUD_KEY
+LLM_MOMA_MODELS=glm-5.3
+LLM_OPENROUTER_BASE=https://openrouter.ai/api/v1
+LLM_OPENROUTER_KEY_ENV=OPENROUTER_API_KEY
+LLM_OPENROUTER_MODELS=deepseek/deepseek-chat
+# 各通道密钥（LLM_<ID>_KEY_ENV 指向下面这些变量名；线上走 wrangler secret put）
+MOVACLOUD_KEY=
 GROQ_API_KEY=
-LLM_API_KEY=
 OPENROUTER_API_KEY=
+LLM_TIMEOUT=300000
+
+# 独立路径（知乎舆情轮）：配置驱动，无硬编码默认值；BASE / KEY_ENV / MODELS 三件套。
+# 简称消歧不单独配置，固定使用 LLM_CHAIN 最后一个通道的模型。
+LLM_ZHIDA_ROUND_BASE=https://developer.zhihu.com/v1
+LLM_ZHIDA_ROUND_KEY_ENV=ZHIHU_ACCESS_SECRET
+LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
+# LLM_MAX_TOKENS=4000
+# TOOLS_MAX_ROUNDS=5
 
 # 知乎直答（可选）：AI 催化推演的「舆情视角」增强轮
 #   ZHIHU_ACCESS_SECRET 为知乎开放平台 Access Secret；留空则增强轮自动跳过，主链路不受影响。
-#   ZHIHU_PERSPECTIVE=on 才启用增强轮（默认 off，见 wrangler.jsonc）；开启后走 zhida-thinking-1p5 深度思考。
+#   ZHIHU_PERSPECTIVE=on 才启用增强轮（默认 off，见 wrangler.jsonc）；
+#   模型 / 地址 / 密钥变量名由上面的 LLM_ZHIDA_ROUND_* 三件套决定（示例为 zhida-thinking-1p5）。
 #   ZHIHU_TIMEOUT 可选，毫秒；缺省用 LLM_TIMEOUT（300000）。
 ZHIHU_ACCESS_SECRET=
 ZHIHU_PERSPECTIVE=off

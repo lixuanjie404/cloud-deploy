@@ -11,8 +11,8 @@
 
   "llm": {
     "key": "",
-    "base": "https://open.bigmodel.cn/api/paas/v4",
-    "models": "glm-4-flash",
+    "base": "https://openrouter.ai/api/v1",
+    "models": "openrouter/free",
     "timeout": 120000
   },
 

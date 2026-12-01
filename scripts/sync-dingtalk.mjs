@@ -57,10 +57,16 @@ async function main() {
   const group = dwsSettings().group
   console.log('[sync] 开始拉取钉钉群消息：群=' + group + '，最近 ' + days + ' 天')
 
-  // 1. 拉取（fetchDingTalk 内部已带降级，失败返回 []）
-  const messages = await fetchDingTalk({ days, maxItems: 5000 })
+  // 1. 拉取（fetchDingTalk 执行失败会抛错，由 main().catch 报告真实原因）
+  let messages
+  try {
+    messages = await fetchDingTalk({ days, maxItems: 5000 })
+  } catch (err) {
+    console.error('[sync] 钉钉群消息拉取失败，未写入任何数据。常见原因：dws CLI 认证失效，或在受限环境（如 CodeBuddy 沙箱）中无法访问用户主目录的 .dws。')
+    throw err
+  }
   if (!messages.length) {
-    console.log('[sync] 未拉到消息（可能休市/无新消息，或 dws 不可用），结束')
+    console.log('[sync] dws 正常返回但无消息（可能休市/无新消息），结束')
     return
   }
   console.log('[sync] 拉到 ' + messages.length + ' 条消息')
@@ -107,6 +113,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[sync] 失败：', err.code || err.message)
+  const detail = String(err.stderr || err.message || err).trim()
+  console.error('[sync] 失败：', detail.slice(0, 2000))
   process.exitCode = 1
 })

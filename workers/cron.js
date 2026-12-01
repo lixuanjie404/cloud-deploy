@@ -73,57 +73,17 @@ export async function pullHot(env) {
 }
 
 /**
- * 行业/概念板块成交额占比：回补最近 20 个交易日快照（17:30 北京定时刷新）
- * 单板块失败跳过，不影响整体；整批失败不动表内旧数据。
+ * 行业/概念板块成交额占比：当日快照（17:30 北京定时刷新）
+ * 东财只拉当日 clist 成交额（不再逐板块回拉历史日K），趋势从表内历史快照累积；
+ * 单次调用子请求降为个位数，无需再分批自调用 refresh 端点。
  */
 export async function pullSectorShare(env) {
-  const started = Date.now()
-  try {
-    // 免费版 Workers 单请求最多 50 个子请求，逐个拉 ~700 个板块日 K 会超限。
-    // 改为 fetch 自己的 refresh 端点分批（每次独立 invocation 各有配额），merge 到同一张表。
-    const selfUrl = 'https://stock.leesamjay.workers.dev/api/sector-share/refresh'
-    const token = String(env.DXX_TOKEN || '')
-    const BATCH = 30
-    let totalRows = 0
-    let firstDate = null
-    let lastInfo = null
-    // 行业+概念合计约 700 个，分 ~24 批（BATCH=30 给基础取数的重试留足子请求余量）
-    for (let offset = 0; offset < 720; offset += BATCH) {
-      const res = await fetch(selfUrl + '?offset=' + offset + '&limit=' + BATCH, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token },
-      })
-      if (!res.ok) {
-        const e = await res.text().catch(() => '')
-        throw new Error('分批 ' + offset + ' 失败 ' + res.status + ' ' + e.slice(0, 120))
-      }
-      const r = await res.json()
-      if (!r.ok) throw new Error('分批 ' + offset + ' 返回错误: ' + r.error)
-      totalRows += r.rows || 0
-      if (!firstDate) firstDate = r.date
-      lastInfo = r
-      // 本批无板块则已到末尾
-      if (!(r.industry > 0 || r.concept > 0)) break
-      if ((r.industry || 0) + (r.concept || 0) < BATCH) break
-    }
-    console.log('[cron] 板块占比分批完成', totalRows, '行 最新', firstDate,
-      '行业', lastInfo && lastInfo.industry, '概念', lastInfo && lastInfo.concept,
-      '耗时', (Date.now() - started) + 'ms')
-    return { ok: true, rows: totalRows, date: firstDate }
-  } catch (err) {
-    console.log('[cron] 板块占比失败', err && err.message)
-    return { ok: false, error: String(err && err.message ? err.message : err) }
-  }
-}
-
-/** 直接计算并落表（供本地脚本/测试使用，单次调用受子请求上限约束） */
-export async function pullSectorShareDirect(env) {
   const started = Date.now()
   try {
     const snapshots = await computeSectorSnapshots(env)
     const rows = await saveSectorSnapshots(env, snapshots)
     const last = snapshots[snapshots.length - 1]
-    console.log('[cron] 板块占比完成 回补', rows, '日 最新', last && last.date,
+    console.log('[cron] 板块占比完成 当日', rows, '行 日期', last && last.date,
       '行业', last && last.industry.count, '概念', last && last.concept.count,
       '耗时', (Date.now() - started) + 'ms')
     return { ok: true, rows, date: last && last.date }
@@ -131,6 +91,11 @@ export async function pullSectorShareDirect(env) {
     console.log('[cron] 板块占比失败', err && err.message)
     return { ok: false, error: String(err && err.message ? err.message : err) }
   }
+}
+
+/** 直接计算并落表（供本地脚本/测试使用，与 pullSectorShare 同源） */
+export async function pullSectorShareDirect(env) {
+  return pullSectorShare(env)
 }
 
 /**
