@@ -4276,6 +4276,21 @@
             (c.risk ? '｜风险：' + withRefs(c.risk, legendMap) : '') + '</li>'
         }).join('') + '</ul>'
       : ''
+    // 知乎舆情视角块（可选增强轮；未启用 / 失败时不占行）
+    const zp = d.zhidaPerspective || null
+    const zhidaBlock = zp && zp.enabled && !zp.error
+      ? '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">知乎舆情视角 · ' + catEsc(zp.model || 'zhida') + '</h4>' +
+        '<div class="cat-falsifier">' +
+        (zp.summary ? '结论：' + catEsc(zp.summary) : '') +
+        (zp.publicInterest ? '<br>大众关注：' + catEsc(zp.publicInterest) : '') +
+        (zp.sentiment ? '<br>舆情倾向：' + catEsc(zp.sentiment) : '') + '</div>' +
+        ((zp.keyQuestions || []).length
+          ? '<ul>' + zp.keyQuestions.map(function (q) { return '<li>可能的问题：' + catEsc(q) + '</li>' }).join('') + '</ul>'
+          : '') +
+        ((zp.riskFlags || []).length
+          ? '<div class="cat-falsifier">舆情风险：' + zp.riskFlags.map(catEsc).join('；') + '</div>'
+          : '')
+      : ''
     // 来源角标图例（与响应 sourceLegend 对应；无角标不占行）
     const legendArr = d.sourceLegend || []
     const legendBlock = legendArr.length
@@ -4293,6 +4308,7 @@
       '<div class="cat-falsifier">逻辑削弱条件：' + catEsc(d.falsifier || '未给出') + '</div>' +
       '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">候选标的（按资金确认状态）</h4>' + table +
       carrierBlock +
+      zhidaBlock +
       legendBlock +
       '<div class="cat-falsifier">模型：' + catEsc(d.model || '') +
       (d.cached ? ' · 缓存结果（' + catEsc(d.cachedAt || '') + '）' : '') + '</div>'

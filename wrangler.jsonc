@@ -32,6 +32,12 @@
 		"INDEX_CODES": "000300",
 		"UPSERT_TAIL": "120",
 		"BACKFILL": "off",
+		/**
+		 * 知乎直答「舆情视角」增强轮开关：on 开启（需配置 ZHIHU_ACCESS_SECRET secret），off 关闭。
+		 * 开启后在催化推演的载体共振之后增加一轮知乎深度思考（zhida-thinking-1p5），
+		 * 从大众关注 / 舆情角度做定性判断，结果落在响应的 zhidaPerspective 字段；失败或跳过不阻塞主链路。
+		 */
+		"ZHIHU_PERSPECTIVE": "off",
 		"LLM_BASE": "https://open.bigmodel.cn/api/paas/v4",
 		"LLM_MODELS": "glm-4-flash-250414",
 		/**
@@ -42,6 +48,12 @@
 		 * 当前顺序：Groq qwen3.8-27b → 智谱 glm-4-flash-250414 → OpenRouter 免费模型兜底。
 		 * 未设置 GROQ_API_KEY / LLM_API_KEY secret 时，对应通道自动跳过。
 		 * qwen/qwen3.8-27b 为 Preview 模型，可能被下线；稳定替代为 openai/gpt-oss-120b。
+		 *
+		 * 若要把知乎直答作为通用推演通道，向数组追加一项（凭证 ZHIHU_ACCESS_SECRET 缺失时自动跳过）：
+		 *   {"base":"https://developer.zhihu.com/v1","keyEnv":"ZHIHU_ACCESS_SECRET","models":["zhida-thinking-1p5","zhida-fast-1p5"],"headers":{"X-Request-Timestamp":"{timestamp}"},"minimalBody":true,"noTools":true}
+		 * - headers 中的 {timestamp} 在每次请求时替换为秒级 Unix 时间戳（直答鉴权要求）。
+		 * - minimalBody：直答只保证 model/messages/stream，不带 tools/temperature/max_tokens。
+		 * - noTools：直答不做工具循环，按纯推演处理。role/content 上下文仅 fast/thinking 档支持。
 		 */
 		"LLM_PROVIDERS": "[{\"base\":\"https://api.groq.com/openai/v1\",\"keyEnv\":\"GROQ_API_KEY\",\"models\":[\"qwen/qwen3.8-27b\"]},{\"base\":\"https://open.bigmodel.cn/api/paas/v4\",\"keyEnv\":\"LLM_API_KEY\",\"models\":[\"glm-4-flash-250414\"]},{\"base\":\"https://openrouter.ai/api/v1\",\"keyEnv\":\"OPENROUTER_API_KEY\",\"models\":[\"openrouter/free\"]}]"
 	},
@@ -53,6 +65,7 @@
 	 *   XINHUA_KEY      —— 新华财经 MCP Key
 	 *   DINGTALK_WEBHOOK —— 钉钉群机器人 Webhook（access_token 地址）
 	 *   DINGTALK_SECRET  —— 钉钉加签密钥（SEC 开头；用关键词模式则设 DINGTALK_KEYWORD）
+	 *   ZHIHU_ACCESS_SECRET —— 知乎直答 Access Secret（可选；舆情视角增强轮 / 通用推演通道用）
 	 * 部署命令：wrangler secret put LLM_API_KEY（其余同理）。详见 README。
 	 */
 	/**

@@ -1,0 +1,19 @@
+#!/bin/sh
+# 提交前检查：.dev.vars 与 .dev.vars.enc 是否同步（无需口令）
+# 兼容此前全局 core.hooksPath 下的 hook（如 MQ autoStartup 检查）
+
+# 1. 配置同步检查
+node scripts/check-vars-sync.mjs
+if [ $? -ne 0 ]; then
+  echo "commit 被拦截：请先处理 .dev.vars / .dev.vars.enc 同步问题（见上方提示）"
+  exit 1
+fi
+
+# 2. 兼容原有全局 hook：当前仓库改用仓库内 hook 后，全局那份仍需继续生效
+GLOBAL_HOOK="$HOME/.git-hooks/pre-commit"
+if [ -f "$GLOBAL_HOOK" ] && [ "$GLOBAL_HOOK" != "$0" ]; then
+  sh "$GLOBAL_HOOK"
+  exit $?
+fi
+
+exit 0

@@ -17,6 +17,7 @@ import { eventKey, readAnalysisCache, writeAnalysisCache } from './cache.mjs'
 import { resolveMentionedStocks } from './resolve.mjs'
 import { TOOLS, prefetchSentiment, activeTools } from './tools.mjs'
 import { pullOne } from '../cron.js'
+import { analyzeZhidaPerspective } from './zhida.mjs'
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -179,6 +180,18 @@ export async function runPipeline(event, env, providers, onCheck, onEvent) {
   }
   mark('LLM-B(载体共振)', 'llmB')
 
+  // 4.6 知乎深度视角（可选增强：大众关注 / 舆情定性判断）
+  // 凭证未配置或开关未开启时跳过；失败不阻塞主链路。
+  step('zhida', '知乎舆情视角')
+  let zhidaPerspective = null
+  try {
+    zhidaPerspective = await analyzeZhidaPerspective({ event, layers: result.layers, candidates, env, onEvent })
+  } catch (err) {
+    console.log('[analyze] 知乎视角跳过:', String(err.message || err).slice(0, 160))
+    zhidaPerspective = { enabled: true, error: String(err.message || err).slice(0, 200) }
+  }
+  mark('zhida(舆情视角)', 'zhida')
+
   const legendArr = Array.from(sourceLegend.entries()).map(([ref, label]) => ({ ref, label }))
   const data = {
     type: classified.type,
@@ -189,6 +202,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent) {
     confidence: result.confidence,
     sentiment: result.sentiment || null,
     carrierAnalysis,
+    zhidaPerspective,
     sourceLegend: legendArr,
     candidates,
     model: result._model || '',

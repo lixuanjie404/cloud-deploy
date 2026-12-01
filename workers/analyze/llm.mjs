@@ -73,6 +73,9 @@ export function normalizeProviders(env, browserProviders) {
             ? p.models.map(String).filter(Boolean)
             : String(p.models || '').split(',').map((s) => s.trim()).filter(Boolean),
           extraBody: p.extraBody && typeof p.extraBody === 'object' ? p.extraBody : null,
+          headers: p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers) ? p.headers : null,
+          minimalBody: p.minimalBody === true,
+          noTools: p.noTools === true,
         })).filter((p) => p.base && p.key && p.models.length)
         return merged.concat(list)
       }
@@ -94,7 +97,7 @@ export function normalizeProviders(env, browserProviders) {
 function pickChannels(env, browserProviders) {
   const channels = []
   for (const p of normalizeProviders(env, browserProviders)) {
-    for (const model of p.models) channels.push({ base: p.base, key: p.key, model, extraBody: p.extraBody })
+    for (const model of p.models) channels.push({ base: p.base, key: p.key, model, extraBody: p.extraBody, headers: p.headers, minimalBody: p.minimalBody, noTools: p.noTools })
   }
   return channels
 }
@@ -180,8 +183,11 @@ async function readChatStream(res, onEvent) {
 /** 单次对话补全。stream:true 采集 thinking；返回结构保持兼容，另附 reasoning 文本 */
 async function chatOnce(ch, messages, tools, env, toolChoice, onEvent) {
   const timeout = Number(env.LLM_TIMEOUT || 120000)
-  const body = { model: ch.model, messages, temperature: 0.2, max_tokens: 4000, stream: true }
-  if (tools && tools.length) {
+  // minimalBody 通道（如知乎直答）只保证 model/messages/stream 三字段，不带 tools/temperature/max_tokens
+  const body = ch.minimalBody
+    ? { model: ch.model, messages, stream: true }
+    : { model: ch.model, messages, temperature: 0.2, max_tokens: 4000, stream: true }
+  if (!ch.minimalBody && tools && tools.length) {
     body.tools = tools
     body.tool_choice = toolChoice || 'auto'
   }
@@ -194,12 +200,22 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent) {
   if (ch.extraBody) Object.assign(body, ch.extraBody)
 
   const t0 = Date.now()
-  const fetchOnce = (stream) => fetch(ch.base + '/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + ch.key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...body, stream }),
-    signal: AbortSignal.timeout(timeout),
-  })
+  const fetchOnce = (stream) => {
+    const headers = { Authorization: 'Bearer ' + ch.key, 'Content-Type': 'application/json' }
+    // 通道自定义头：{timestamp} 占位符在每次请求时替换为秒级 Unix 时间戳（知乎直答鉴权要求）
+    if (ch.headers) {
+      const sec = String(Math.floor(Date.now() / 1000))
+      for (const [k, v] of Object.entries(ch.headers)) {
+        headers[k] = String(v).replace(/\{timestamp\}/g, sec)
+      }
+    }
+    return fetch(ch.base + '/chat/completions', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...body, stream }),
+      signal: AbortSignal.timeout(timeout),
+    })
+  }
   let res = await fetchOnce(true)
   // 通道不认 stream（400/422）时降级非流式重试，对上层透明
   if (!res.ok && (res.status === 400 || res.status === 422)) {
@@ -305,7 +321,8 @@ export async function chatWithTools(messages, env, opt = {}) {
   let allReasoning = ''
 
   for (const ch of channels) {
-    let useTools = tools && tools.length ? tools : null
+    // noTools 通道（如知乎直答）跳过工具循环，直接纯推演，避免无谓的 400 降级开销
+    let useTools = ch.noTools ? null : (tools && tools.length ? tools : null)
     let requireFirst = opt.forceFirstTool !== false   // 首轮强制工具调用；通道不支持时退回 auto
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
