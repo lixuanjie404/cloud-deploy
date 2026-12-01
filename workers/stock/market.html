@@ -930,6 +930,15 @@
         return String(Math.round(n))
       }
 
+      // 分时纵轴涨跌停坐标：按代码/名称推断涨跌幅限制（ST 5%、创业/科创 20%、北交 30%、其余 10%）
+      function trendLimitPct(code, name) {
+        if (/ST/i.test(String(name || ''))) return 5
+        const c = String(code || '')
+        if (/^(30|68)/.test(c)) return 20
+        if (/^[48]/.test(c)) return 30
+        return 10
+      }
+
       function renderTrend(data) {
         const theme = trendTheme()
         const bars = (data && data.points) || []
@@ -937,6 +946,14 @@
         const pre = Number(data.preClose)
         const last = bars[bars.length - 1]
         const pct = ((last.price - pre) / pre * 100)
+        // 涨跌停坐标上下界：价格越界（如新股无涨跌幅限制）时降级为自适应，避免被截断
+        const limitPct = trendLimitPct(data.code, data.name)
+        let lo = null, hi = null
+        if (pre > 0 && limitPct) {
+          lo = pre * (1 - limitPct / 100)
+          hi = pre * (1 + limitPct / 100)
+          if (bars.some(function (b) { return b.price < lo || b.price > hi })) { lo = null; hi = null }
+        }
         $('#trendMeta').text(
           '现 ' + last.price.toFixed(2) + '（' + (pct > 0 ? '+' : '') + pct.toFixed(2) + '%）· 更新 ' +
           new Date().toTimeString().slice(0, 8))
@@ -998,18 +1015,20 @@
           },
           yAxis: [
             {
-              // 纵轴按涨跌幅标注：上 +10% / 下 -10%，中间 0% 即昨收。
-              // 仍用价格做量纲，刻度标签换算成涨跌百分比，分时线与昨收基准线无需改数据。
+              // 纵轴按涨跌幅坐标：上 +limit% / 下 -limit%，中间 0% 即昨收。
+              // limit 按标的推断（ST 5% / 创业科创 20% / 北交 30% / 主板 10%）；
+              // 价格越界时降级为价格自适应，避免 20% 标的被 10% 坐标截断。
               position: 'right',
-              min: pre > 0 ? Number((pre * 0.9).toFixed(3)) : undefined,
-              max: pre > 0 ? Number((pre * 1.1).toFixed(3)) : undefined,
+              min: lo, max: hi,
+              scale: lo == null,
+              interval: lo != null ? pre * limitPct / 200 : undefined,
               splitNumber: 4,
               axisLine: { show: false }, axisTick: { show: false },
               splitLine: { lineStyle: { color: theme.dark ? '#333' : '#eef0ec' } },
               axisLabel: {
                 color: theme.textColor, fontSize: 9,
                 formatter: function (v) {
-                  if (!(pre > 0)) return v.toFixed(1)
+                  if (lo == null) return v.toFixed(2)
                   const pct = Math.round((v - pre) / pre * 100)
                   return (pct > 0 ? '+' : '') + pct + '%'
                 },

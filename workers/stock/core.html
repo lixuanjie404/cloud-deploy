@@ -45,6 +45,12 @@
   .stock-link { color: inherit; text-decoration: none; cursor: pointer; }
   .stock-link:hover { color: #d2453a; text-decoration: underline; }
   body.dark .stock-link:hover { color: #ff9a86; }
+  /* 加载态：首屏占位行，数据到位后由 renderTable 覆盖 tbody */
+  #loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 26px 0; color: #9aa3a0; }
+  #loading .spinner { width: 16px; height: 16px; border: 2px solid #e6e9e4; border-top-color: #d2453a; border-radius: 50%; animation: core-spin .7s linear infinite; }
+  body.dark #loading .spinner { border-color: #343a36; border-top-color: #ff7a63; }
+  #loading .txt { font-size: 11px; }
+  @keyframes core-spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -76,7 +82,7 @@
             <th class="l" data-k="label">标注</th>
           </tr>
         </thead>
-        <tbody id="tbody"></tbody>
+        <tbody id="tbody"><tr><td colspan="11" style="padding:0"><div id="loading"><span class="spinner"></span><span class="txt">加载中…</span></div></td></tr></tbody>
       </table>
     </div>
     <div id="err"></div>
@@ -234,17 +240,29 @@
     document.getElementById('err').style.display = 'none'
   }
 
-  function load() {
+  function setLoading(on) {
     var btn = document.getElementById('refreshBtn')
-    btn.disabled = true
+    btn.disabled = on
+    btn.textContent = on ? '加载中…' : '刷新'
+    if (on) {
+      document.getElementById('tbody').innerHTML =
+        '<tr><td colspan="11" style="padding:0"><div id="loading"><span class="spinner"></span><span class="txt">加载中…</span></div></td></tr>'
+    }
+  }
+
+  function load() {
+    setLoading(true)
     fetch('/api/feat/candidates?limit=' + LIMIT, { cache: 'no-store' })
       .then(function (r) { return r.json() })
       .then(function (res) {
         if (!res.ok) throw new Error(res.error || '接口返回异常')
         render(res)
       })
-      .catch(function (err) { showError('数据加载失败：' + err.message) })
-      .finally(function () { btn.disabled = false })
+      .catch(function (err) {
+        showError('数据加载失败：' + err.message)
+        setLoading(false)
+      })
+      .finally(function () { setLoading(false) })
   }
 
   function start() {

@@ -165,7 +165,8 @@
       }
 
       .ztlive-draggable-layer .layui-layer-title,
-      .yidong-draggable-layer .layui-layer-title {
+      .yidong-draggable-layer .layui-layer-title,
+      .corefactor-draggable-layer .layui-layer-title {
           cursor: move;
           user-select: none;
       }
@@ -538,13 +539,7 @@
       .metric-zone { border: 1px solid var(--border); border-radius: 5px; padding: 10px 12px; }
       .metric-zone.bull { border-left: 3px solid var(--up); }
       .metric-zone.bear { border-left: 3px solid var(--down); }
-      .zone-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-      .zone-head .zone-title { font-size: 12px; font-weight: 700; letter-spacing: .5px; }
-      .metric-zone.bull .zone-title { color: var(--up); }
-      .metric-zone.bear .zone-title { color: var(--down); }
-      .zone-head .zone-toggle { margin-left: auto; padding: 2px 8px; font-size: 11px; }
       .zone-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-      .metric-zone.collapsed .zone-body { display: none; }
       .zone-head .zone-tip { color: var(--muted); font-size: 11px; font-weight: 400; }
 
       /* 情绪热度浮窗：与今日市场分时浮窗同款——无遮罩、可拖动、记忆位置，不挡页面其它内容 */
@@ -1807,7 +1802,7 @@
               </div>
             </div>
           </div>
-          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.cn/web/fupan|https://data.10jqka.com.cn/market/longhu/|https://xuangutong.com.cn/top-gainer">
+          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.cn/web/fupan|https://data.10jqka.com.cn/market/longhu/">
             <span class="timeline-dot"></span>
             <span class="timeline-label">热点跟进</span>
             <span class="timeline-hint">展开入口</span>
@@ -1816,11 +1811,10 @@
               <div class="timeline-links">
                 <a href="#https://duanxianxia.cn/web/fupan" id="fupan">涨停分析</a>
                 <a href="https://data.10jqka.com.cn/market/longhu/" target="_blank">龙虎榜</a>
-                <a href="https://xuangutong.com.cn/top-gainer" target="_blank">每日热点解读</a>
               </div>
             </div>
           </div>
-          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.cn/web/fupangu/|https://duanxianxia.cn/lt|http://page.tdx.com.cn:7615/site/kggx/tk_yzlhb_yz.html">
+          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.cn/web/fupangu/|https://duanxianxia.cn/lt">
             <span class="timeline-dot"></span>
             <span class="timeline-label">午间整理</span>
             <span class="timeline-hint">展开入口</span>
@@ -1829,7 +1823,6 @@
               <div class="timeline-links">
                 <a href="#https://duanxianxia.cn/web/fupangu/" id="lianban">复盘</a>
                 <a href="https://duanxianxia.cn/lt" target="_blank">龙头高度</a>
-                <a href="http://page.tdx.com.cn:7615/site/kggx/tk_yzlhb_yz.html" target="_blank">连板统计</a>
               </div>
             </div>
           </div>
@@ -1863,16 +1856,11 @@
 
     <section class="panel">
       <h3>运行指标</h3>
-      <p>按市场状态分组的工具入口，点击各区标题可折叠/展开（记住上次状态）。</p>
+      <p>按市场状态分组的工具入口。</p>
       <div class="metric-zones">
         <div class="metric-zone bull" id="zoneBull">
-          <div class="zone-head">
-            <span class="zone-title">牛市 · BULL MARKET</span>
-            <span class="zone-tip">主线集中 · 高弹性</span>
-            <button class="tag zone-toggle" type="button" data-zone="bull">收起</button>
-          </div>
           <div class="zone-body">
-            <a class="tag" href="/bull.html" target="_blank">牛市选股工作台</a>
+            <a class="tag" href="/bull.html" target="_blank">选股工作台</a>
             <a class="tag" href="/sector.html" target="_blank">板块占比TOP20</a>
             <a class="tag" href="/qxlive.html" target="_blank">查看指标面板</a>
             <button class="tag" type="button" id="heatBtn">情绪热度</button>
@@ -1880,11 +1868,6 @@
           </div>
         </div>
         <div class="metric-zone bear" id="zoneBear">
-          <div class="zone-head">
-            <span class="zone-title">熊市 · BEAR MARKET</span>
-            <span class="zone-tip">防守 · 辨识度</span>
-            <button class="tag zone-toggle" type="button" data-zone="bear">收起</button>
-          </div>
           <div class="zone-body">
             <a class="tag" href="/market.html" target="_blank">今日市场</a>
             <button class="tag" type="button" id="coreFactorBtn">辨识度候选池</button>
@@ -2046,25 +2029,6 @@
   themeToggle.on('click', function () {
     var isDark = document.documentElement.getAttribute('data-theme') === 'dark'
     applyTheme(!isDark)
-  })
-
-  // ========== 运行指标：牛熊分区折叠（记住状态） ==========
-  var zoneKey = 'market_zone_collapsed'
-  var zoneState = {}
-  try { zoneState = JSON.parse(localStorage.getItem(zoneKey) || '{}') || {} } catch (e) { zoneState = {} }
-  function applyZone(zone, collapsed) {
-    var el = $(zone === 'bull' ? '#zoneBull' : '#zoneBear')
-    if (!el.length) return
-    el.toggleClass('collapsed', !!collapsed)
-    el.find('.zone-toggle').text(collapsed ? '展开' : '收起')
-    zoneState[zone] = !!collapsed
-    localStorage.setItem(zoneKey, JSON.stringify(zoneState))
-  }
-  applyZone('bull', !!zoneState.bull)
-  applyZone('bear', !!zoneState.bear)
-  $('.zone-toggle').on('click', function () {
-    var zone = $(this).data('zone')
-    applyZone(zone, !zoneState[zone])
   })
 
   // ========== 快捷键 ==========
@@ -2447,7 +2411,9 @@
       id: 'coreFactorT',
       type: 2,
       title: '辨识度候选池',
-      move: true,
+      skin: 'corefactor-draggable-layer',
+      move: '.layui-layer-title',
+      moveType: 1,
       moveOut: true,
       maxmin: true,
       area: ['920px', '88%'],
