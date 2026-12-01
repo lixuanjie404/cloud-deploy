@@ -205,6 +205,13 @@ export async function computeSectorSnapshots(env, opt = {}) {
   const generatedAt = beijingNow()
 
   const base = await fetchBase()
+  // 分批模式：只处理 [offset, offset+limit) 范围的板块，规避免费版 Workers 单请求 50 子请求上限
+  const offset = Math.max(0, Number(opt.offset) || 0)
+  const limit = opt.limit ? Math.max(1, Number(opt.limit)) : null
+  if (limit) {
+    base.boards.industry = base.boards.industry.slice(offset, offset + limit)
+    base.boards.concept = base.boards.concept.slice(offset, offset + limit)
+  }
   // 市场序列在 fetchBase 中已按全历史拉齐，对多个日期复用同一份
   const market = base.market
   const need = days + backfill - 1
@@ -240,16 +247,43 @@ export async function computeSectorSnapshots(env, opt = {}) {
   return snapshots
 }
 
+/** 合并新旧板块：按 code 去重（新覆盖旧），按 latest 重排 rank/count */
+function mergeGroup(oldGroup, newGroup) {
+  const map = new Map()
+  for (const b of (oldGroup && oldGroup.boards) || []) map.set(b.code, b)
+  for (const b of (newGroup && newGroup.boards) || []) map.set(b.code, b)
+  const boards = [...map.values()].sort((a, b) => b.latest - a.latest || String(a.code).localeCompare(b.code))
+  boards.forEach((b, i) => { b.rank = i + 1 })
+  return { count: boards.length, boards }
+}
+
 /** 落表（每日一行，payload 存完整行业+概念快照） */
-export async function saveSectorSnapshots(env, snapshots) {
+export async function saveSectorSnapshots(env, snapshots, opt = {}) {
   const valid = (snapshots || []).filter(
     (p) => p && p.date && ((p.industry && p.industry.count) || (p.concept && p.concept.count)),
   )
   if (!valid.length) throw new Error('拒绝写入空的板块占比结果')
-  const rows = valid.map((p) => [p.date, JSON.stringify(p), p.generatedAt || beijingNow()])
   const conn = await connect(env)
   try {
     await conn.query(DDL)
+    // 分批 merge：读取已有快照，把本批板块合并进去，避免覆盖掉其它批次的板块
+    if (opt.merge) {
+      const dates = valid.map((p) => p.date)
+      const [existing] = await conn.query(
+        'SELECT trade_date, payload FROM sector_share WHERE trade_date IN (' +
+          dates.map(() => '?').join(',') + ')',
+        dates,
+      )
+      const byDate = new Map(existing.map((r) => [dateStr(r.trade_date), JSON.parse(r.payload)]))
+      for (const p of valid) {
+        const old = byDate.get(p.date)
+        if (old) {
+          p.industry = mergeGroup(old.industry, p.industry)
+          p.concept = mergeGroup(old.concept, p.concept)
+        }
+      }
+    }
+    const rows = valid.map((p) => [p.date, JSON.stringify(p), p.generatedAt || beijingNow()])
     for (let i = 0; i < rows.length; i += 50) {
       await conn.query(UPSERT, [rows.slice(i, i + 50)])
     }
@@ -295,7 +329,7 @@ export async function listSectorDates(env, limit = 60) {
  * POST /api/sector-share/refresh —— 手动回补（运维用，需 DXX_TOKEN 鉴权）
  * 线上出口 IP 不受本机限频影响，可即时刷新为最新二级行业数据。
  */
-export async function handleSectorRefresh(request, env) {
+export async function handleSectorRefresh(request, env, url) {
   if (request.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405 })
   }
@@ -305,13 +339,18 @@ export async function handleSectorRefresh(request, env) {
   }
   const started = Date.now()
   try {
-    const snapshots = await computeSectorSnapshots(env)
-    const rows = await saveSectorSnapshots(env, snapshots)
+    // 分批模式：?offset=0&limit=40 —— 每次只拉一批板块，merge 到已有快照
+    const offset = Number(url && url.searchParams.get('offset')) || 0
+    const limit = Number(url && url.searchParams.get('limit')) || 0
+    const batched = limit > 0
+    const snapshots = await computeSectorSnapshots(env, batched ? { offset, limit } : {})
+    const rows = await saveSectorSnapshots(env, snapshots, { merge: batched })
     const last = snapshots[snapshots.length - 1]
     return Response.json({
       ok: true, rows, date: last && last.date,
       industry: last && last.industry.count,
       concept: last && last.concept.count,
+      batched, offset, limit,
       elapsedMs: Date.now() - started,
     })
   } catch (err) {

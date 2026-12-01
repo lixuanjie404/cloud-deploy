@@ -463,6 +463,10 @@
       <section class="panel panel-right">
         <div class="panel-head">
           <h3 id="detailTitle">标的强度 · --</h3>
+          <div class="toggle" id="sortToggle">
+            <button type="button" data-sm="dragon" class="is-active">龙头优先</button>
+            <button type="button" data-sm="zf">涨幅优先</button>
+          </div>
         </div>
         <div class="detail">
           <h4>子板块与标的明细（点击左侧板块切换）</h4>
@@ -524,6 +528,41 @@
       let platetype = 'strong'
       let lastPlateCode = ''
       let hideDetail = localStorage.getItem('market_hide_detail') === '1'
+      // 排序模式：dragon=按接口自带的龙一/龙二标识（默认，保留龙头顺序）；zf=按涨幅降序
+      let sortMode = localStorage.getItem('market_sort_mode') === 'zf' ? 'zf' : 'dragon'
+
+      // 龙头标识由接口直接写入 HTML（<span>龙一</span>），前端只解析不生成
+      function cnNum(s) {
+        if (s === '破板') return 998
+        s = s.replace(/^龙/, '')
+        const d = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 }
+        if (s === '十') return 10
+        if (s.charAt(0) === '十') return 10 + (d[s.charAt(1)] || 0)
+        const i = s.indexOf('十')
+        if (i > 0) return (d[s.charAt(0)] || 0) * 10 + (i === s.length - 1 ? 0 : (d[s.charAt(i + 1)] || 0))
+        return d[s] || 999
+      }
+      function dragonRank(row) {
+        const m = row.match(/>\s*((?:龙)?[一二三四五六七八九十]+|破板)\s*<\/span>/)
+        return m ? cnNum(m[1]) : 999
+      }
+      function zfRank(row) {
+        // data-sort-value = 100 - 涨幅，升序即涨幅倒序；兼容单/双引号
+        const m = row.match(/data-sort-value=["']([0-9.]+)["']\s+class=["']zf/)
+        return m ? Number(m[1]) : 100
+      }
+      function applySort(html) {
+        if (!html || !/kpstock/.test(html)) return html
+        const rows = html.match(/<tr[\s\S]*?<\/tr>/g) || []
+        if (!rows.length) return html
+        if (sortMode === 'zf') rows.sort(function (a, b) { return zfRank(a) - zfRank(b) })
+        else rows.sort(function (a, b) { return dragonRank(a) - dragonRank(b) })
+        return rows.join('')
+      }
+      function applySortMode() {
+        $('#sortToggle button').removeClass('is-active')
+        $('#sortToggle button[data-sm="' + sortMode + '"]').addClass('is-active')
+      }
 
       function applyDetailVisibility() {
         $('.main-grid').toggleClass('hide-right', hideDetail)
@@ -534,6 +573,16 @@
         hideDetail = !hideDetail
         localStorage.setItem('market_hide_detail', hideDetail ? '1' : '0')
         applyDetailVisibility()
+      })
+
+      $('#sortToggle').on('click', 'button', function () {
+        const sm = $(this).attr('data-sm')
+        if (!sm || sm === sortMode) return
+        sortMode = sm
+        localStorage.setItem('market_sort_mode', sm)
+        applySortMode()
+        // 对已渲染的行重排，无需重新请求接口
+        renderStockRows($('#stockBody').html())
       })
 
       function lastOf(arr) {
@@ -623,12 +672,12 @@
       // 点击子板块「过滤」：仅在前端按 data-code 隐藏/显示已加载的行，
       // 不再替用户决定看哪一只，也不改数据口径——子板块按钮上有 plateCode，
       // 但个股行本身不带子板块归属，所以用「重新按子板块 code 拉明细」的方式过滤。
-      let activeSubCode = ''        // 当前选中的子板块 code，''=全部
+      let activeSubCode = ''        // ''=默认父板块原始顺序；'ALL'=用户点「全部」汇总；其他=子板块 code
       let subplateCache = {}        // plateCode -> { html, ts }，55 秒 TTL（短于 60 秒刷新周期）
       let pendingAll = {}           // 'all:<code>' -> { render }，并集拉取去重/补渲染
 
       function renderStockRows(html) {
-        $('#stockBody').html(html || '<tr><td colspan="8" class="state">该板块暂无个股</td></tr>')
+        $('#stockBody').html(applySort(html) || '<tr><td colspan="8" class="state">该板块暂无个股</td></tr>')
       }
 
       // 个股行首列是 6 位代码，用它做合并去重
@@ -638,12 +687,12 @@
       }
 
       // 接口每个板块只返回 50 只，「全部」取父板块 + 所有子板块的并集
-      // silent=true 后台预取，不打断当前视图
-      function fetchAllStockRows(silent) {
+      // silent=true 后台预取，不打断当前视图；force=true 忽略缓存（自动刷新用）
+      function fetchAllStockRows(silent, force) {
         const parent = lastPlateCode
         const key = 'all:' + parent
         const hit = subplateCache[key]
-        if (hit && Date.now() - hit.ts < 300000) {
+        if (!force && hit && Date.now() - hit.ts < 300000) {
           if (!silent) renderStockRows(hit.html)
           return
         }
@@ -707,17 +756,12 @@
               }
             })
           })
-          // data-sort-value = 100 - 涨幅，升序即涨幅倒序，合并后重新全局排序
-          const zf = function (row) {
-            const m = row.match(/data-sort-value='([0-9.]+)' class='zf/)
-            return m ? Number(m[1]) : 100
-          }
-          rows.sort(function (a, b) { return zf(a) - zf(b) })
+          // 排序统一交给 renderStockRows 按当前模式处理，避免缓存固化某一种顺序
           const html = rows.join('')
           subplateCache[key] = { html: html, ts: Date.now() }
           const p = pendingAll[key]
           delete pendingAll[key]
-          if (p && p.render && !activeSubCode && lastPlateCode === parent) renderStockRows(html)
+          if (p && p.render && activeSubCode === 'ALL' && lastPlateCode === parent) renderStockRows(html)
         }
         // 分批并发，避免接口在大量并发下返回 null
         let idx = 0
@@ -729,14 +773,12 @@
         pump()
       }
 
-      // 按 code 拉个股明细并渲染；code 为空时取父板块 + 所有子板块的并集。
+      // 按 code 拉个股明细并渲染；'ALL'=用户点「全部」汇总，''=默认父板块原始顺序。
+      // 默认页签绝不因后台预取缓存或自动刷新而切到汇总，保证龙一龙二排序不被打乱。
       // force=true 忽略缓存（自动刷新用），命中缓存且未过期则直接用。
       function fetchStockRows(code, force) {
-        if (!code) {
-          // 已有并集缓存就继续用；首次进入先快速展示父板块，点「全部」再拉并集
-          if (subplateCache['all:' + lastPlateCode]) return fetchAllStockRows()
-          code = lastPlateCode
-        }
+        if (code === 'ALL') return fetchAllStockRows(false, force)
+        if (!code) code = lastPlateCode
         const target = code
         renderStockRows('<tr><td colspan="8" class="state">标的加载中…</td></tr>')
         const hit = subplateCache[target]
@@ -753,10 +795,12 @@
             const html = d2.result || ''
             subplateCache[target] = { html: html, ts: Date.now() }
             // 仅当结果仍是当前要看的板块时才渲染，避免快切板块时旧请求覆盖新视图
-            if (target === (activeSubCode || lastPlateCode)) renderStockRows(html)
+            const cur = activeSubCode === 'ALL' ? '' : activeSubCode
+            if (target === (cur || lastPlateCode)) renderStockRows(html)
           },
           error: function () {
-            if (target === (activeSubCode || lastPlateCode)) {
+            const cur = activeSubCode === 'ALL' ? '' : activeSubCode
+            if (target === (cur || lastPlateCode)) {
               renderStockRows('<tr><td colspan="8" class="state">标的暂不可用</td></tr>')
             }
           }
@@ -783,8 +827,12 @@
               'style="font-size:12px;float:left;border-radius:0;margin-left:7px;margin-top:10px;" ' +
               'plateCode="' + code + '" plateName="全部">全部</button>' + html)
             if (activeSubCode) {
-              // 刷新后恢复原来的子板块选中态
+              // 刷新后恢复原来的子板块选中态（含「全部」）
               const sub = $('#subplate .subplate').filter(function () {
+                if (activeSubCode === 'ALL') {
+                  return ($(this).attr('platename') || $(this).attr('plateName') || '') === '全部'
+                    || $(this).text().trim() === '全部'
+                }
                 const c = (($(this).attr('platecode') || $(this).attr('plateCode') || '') + '').trim()
                 return c === activeSubCode
               })
@@ -793,9 +841,11 @@
                 sub.addClass('is-active')
                 const sn = (($(sub).attr('platename') || $(sub).attr('plateName') || '') + '').trim()
                   || $(sub).text().trim()
-                $('#detailTitle').text('标的强度 · ' + (plateName ? plateName + ' / ' : '') + sn)
+                $('#detailTitle').text(activeSubCode === 'ALL'
+                  ? '标的强度 · ' + (plateName || '全部')
+                  : '标的强度 · ' + (plateName ? plateName + ' / ' : '') + sn)
               } else {
-                activeSubCode = ''  // 子板块已消失，回退全部
+                activeSubCode = ''  // 子板块已消失，回退默认父板块
               }
             }
             fetchStockRows(activeSubCode, true)
@@ -1161,15 +1211,16 @@
         if (!code) return
         $('#subplate .subplate').removeClass('is-active')
         $(this).addClass('is-active')
-        activeSubCode = (code === lastPlateCode) ? '' : code
+        activeSubCode = (code === lastPlateCode) ? 'ALL' : code
         const subName = (($(this).attr('platename') || $(this).attr('plateName') || '') + '').trim()
           || $(this).text().trim()
         const base = $('#plateRows .plate-row[data-code="' + lastPlateCode + '"] td').eq(1).text()
-        $('#detailTitle').text(activeSubCode
-          ? '标的强度 · ' + (base ? base + ' / ' : '') + subName
-          : '标的强度 · ' + (base || '全部'))
-        if (activeSubCode) fetchStockRows(activeSubCode)   // 子板块：单接口
-        else fetchAllStockRows()                          // 全部：父板块 + 所有子板块并集
+        $('#detailTitle').text(activeSubCode === 'ALL'
+          ? '标的强度 · ' + (base || '全部')
+          : activeSubCode
+            ? '标的强度 · ' + (base ? base + ' / ' : '') + subName
+            : '标的强度 · ' + (base || '全部'))
+        fetchStockRows(activeSubCode)   // ''=父板块原始顺序；'ALL'=汇总并集；子板块=单接口
       })
 
       $('#stockBody').on('click', 'tr.kpstock', function (e) {
@@ -1190,6 +1241,7 @@
 
       $('#refreshBtn').on('click', load)
       setInterval(function () { if (!document.hidden) load() }, 60000)
+      applySortMode()
       applyDetailVisibility()
       load()
     })

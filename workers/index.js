@@ -14,7 +14,6 @@ import { handleIntradayRequest } from './intraday.js'
 import { handleSuggestRequest } from './suggest.js'
 import { handleFeatRequest } from './feat.js'
 import { handleSectorShare, handleSectorRefresh } from './sector.js'
-import { handleBullOverview, handleBullDates, handleBullRefresh } from './bull.js'
 import { handleAnalyze } from './analyze/index.mjs'
 import { handleSubmitTask, handleListTasks, handleGetTask } from './analyze/queue.mjs'
 import { handlePush } from './push.js'
@@ -68,18 +67,7 @@ export default {
     }
     // 手动触发回补（带 DXX_TOKEN 鉴权，运维用）
     if (url.pathname === '/api/sector-share/refresh') {
-      return handleSectorRefresh(request, env)
-    }
-
-    // 牛市选股工作台（每日 17:45 Cron 落表，只读）
-    if (url.pathname === '/api/bull/overview') {
-      return handleBullOverview(request, env, url)
-    }
-    if (url.pathname === '/api/bull/dates') {
-      return handleBullDates(request, env)
-    }
-    if (url.pathname === '/api/bull/refresh') {
-      return handleBullRefresh(request, env)
+      return handleSectorRefresh(request, env, url)
     }
 
     // 催化推演：事件源（钉钉从库/新华实时）

@@ -20,7 +20,6 @@ import { fetchDaily, INDEXES, stockSecid, indexDbCode } from './fetch/eastmoney.
 import { fetchAllHot } from './fetch/hot.js'
 import { upsertDailyBars, upsertHotStocks } from './store.js'
 import { computeSectorSnapshots, saveSectorSnapshots } from './sector.js'
-import { computeBullSnapshot, saveBullSnapshot } from './bull.js'
 
 function listOf(raw) {
   return String(raw || '')
@@ -80,6 +79,47 @@ export async function pullHot(env) {
 export async function pullSectorShare(env) {
   const started = Date.now()
   try {
+    // 免费版 Workers 单请求最多 50 个子请求，逐个拉 ~700 个板块日 K 会超限。
+    // 改为 fetch 自己的 refresh 端点分批（每次独立 invocation 各有配额），merge 到同一张表。
+    const selfUrl = 'https://stock.leesamjay.workers.dev/api/sector-share/refresh'
+    const token = String(env.DXX_TOKEN || '')
+    const BATCH = 30
+    let totalRows = 0
+    let firstDate = null
+    let lastInfo = null
+    // 行业+概念合计约 700 个，分 ~24 批（BATCH=30 给基础取数的重试留足子请求余量）
+    for (let offset = 0; offset < 720; offset += BATCH) {
+      const res = await fetch(selfUrl + '?offset=' + offset + '&limit=' + BATCH, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+      })
+      if (!res.ok) {
+        const e = await res.text().catch(() => '')
+        throw new Error('分批 ' + offset + ' 失败 ' + res.status + ' ' + e.slice(0, 120))
+      }
+      const r = await res.json()
+      if (!r.ok) throw new Error('分批 ' + offset + ' 返回错误: ' + r.error)
+      totalRows += r.rows || 0
+      if (!firstDate) firstDate = r.date
+      lastInfo = r
+      // 本批无板块则已到末尾
+      if (!(r.industry > 0 || r.concept > 0)) break
+      if ((r.industry || 0) + (r.concept || 0) < BATCH) break
+    }
+    console.log('[cron] 板块占比分批完成', totalRows, '行 最新', firstDate,
+      '行业', lastInfo && lastInfo.industry, '概念', lastInfo && lastInfo.concept,
+      '耗时', (Date.now() - started) + 'ms')
+    return { ok: true, rows: totalRows, date: firstDate }
+  } catch (err) {
+    console.log('[cron] 板块占比失败', err && err.message)
+    return { ok: false, error: String(err && err.message ? err.message : err) }
+  }
+}
+
+/** 直接计算并落表（供本地脚本/测试使用，单次调用受子请求上限约束） */
+export async function pullSectorShareDirect(env) {
+  const started = Date.now()
+  try {
     const snapshots = await computeSectorSnapshots(env)
     const rows = await saveSectorSnapshots(env, snapshots)
     const last = snapshots[snapshots.length - 1]
@@ -94,32 +134,13 @@ export async function pullSectorShare(env) {
 }
 
 /**
- * 牛市选股工作台四步快照（17:45 北京定时刷新，在 sector 17:30 之后）
- */
-export async function pullBullSnapshot(env) {
-  const started = Date.now()
-  try {
-    const payload = await computeBullSnapshot(env)
-    await saveBullSnapshot(env, payload)
-    const picks = payload.mainlines.reduce((s, l) => s + l.picks.length, 0)
-    console.log('[cron] 选股快照完成', payload.date, '阶段', payload.stage.name,
-      '主线', payload.mainlines.length, '标的', picks, '耗时', (Date.now() - started) + 'ms')
-    return { ok: true, date: payload.date, stage: payload.stage.name, picks }
-  } catch (err) {
-    console.log('[cron] 选股快照失败', err && err.message)
-    return { ok: false, error: String(err && err.message ? err.message : err) }
-  }
-}
-
-/**
- * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 17:45 选股快照 / 每日日线批量落表
+ * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 每日日线批量落表
  * 可通过 controller.cron === 'BACKFILL' 或 env.BACKFILL === 'on' 切换全量模式
  */
 export async function scheduled(controller, env, ctx) {
   const cron = controller && controller.cron
   if (cron === '0 * * * *' || cron === 'HOT') return pullHot(env)
   if (cron === '30 9 * * 1-5' || cron === 'SECTOR') return pullSectorShare(env)
-  if (cron === '45 9 * * 1-5' || cron === 'BULL') return pullBullSnapshot(env)
 
   const started = Date.now()
   const watchlist = listOf(env.WATCHLIST)
