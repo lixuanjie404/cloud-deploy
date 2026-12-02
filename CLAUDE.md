@@ -95,7 +95,7 @@ npx wrangler hyperdrive create stock-mysql --connection-string="mysql://user:pas
 
 # 2. 把返回的 id 填到 wrangler.jsonc 的 hyperdrive 段（已预留注释模板）
 
-# 3. 本地配置：复制 .dev.vars.example 为 .dev.vars，填写密钥与 MySQL 参数
+# 3. 本地配置：执行 npm run setup 从 .dev.vars.enc 解密还原 .dev.vars
 #    普通 Worker 配置统一在 wrangler.jsonc；运行 npm run config:check 检查
 npm run dev
 ```

@@ -22,10 +22,10 @@
    npm install
    ```
 
-2. 准备本地密钥。把 `.dev.vars.example` 复制为项目内 `.dev.vars`，填入 MySQL 与各服务密钥：
+2. 恢复本地密钥。执行 `npm run setup`，从 `.dev.vars.enc` 解密还原项目内 `.dev.vars`：
    - `.dev.vars` 只放密钥和本机参数，已被 `.gitignore` 忽略。
    - 普通 Worker 配置（模型、通道、开关、超时等）统一放在 `wrangler.jsonc`，不要在 `.dev.vars` 重复维护。
-   - 新机器用 `npm run setup` 从 `.dev.vars.enc` 解密还原 `.dev.vars`；口令走环境变量 `DEV_VARS_KEY` 或交互输入。
+   - 解密口令走环境变量 `DEV_VARS_KEY` 或交互输入。
 
 3. 检查配置：
    ```bash
@@ -249,5 +249,4 @@ scripts/            本地脚本
   sync-dingtalk.mjs 钉钉群消息同步
   catalyst/         钉钉事件源工具（供 sync-dingtalk.mjs 使用）
 wrangler.jsonc      Worker 普通配置（vars / cron / hyperdrive / assets）
-.dev.vars.example   本地密钥与本机参数模板
 ```

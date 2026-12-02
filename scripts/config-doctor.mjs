@@ -13,7 +13,7 @@ const localScriptKeys = new Set(['DWS_ENTRY', 'DWS_GROUP', 'LLM_SAMPLES', 'LLM_T
 const secretSuffix = /(KEY|TOKEN|SECRET|WEBHOOK|PASSWORD)$/
 const envName = /^[A-Z_][A-Z0-9_]*$/
 
-if (!fs.existsSync(DEV_VARS_FILE)) errors.push('缺少 .dev.vars，请从 .dev.vars.example 复制并填写')
+if (!fs.existsSync(DEV_VARS_FILE)) errors.push('缺少 .dev.vars，请执行 npm run setup 解密恢复，或手动创建并填入密钥')
 const sealedFile = path.join(PROJECT_ROOT, '.dev.vars.enc')
 if (fs.existsSync(DEV_VARS_FILE) && fs.existsSync(sealedFile)) {
   try {

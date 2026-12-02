@@ -74,7 +74,7 @@ cloud-deploy.config.json
 **/workspace.xml
 .vscode-test
 .qoder/
-.atomcode/local/
+.atomcode/
 .claude/
 
 # ===== 系统文件 =====
@@ -91,10 +91,12 @@ __pycache__/
 .venv/
 venv/
 
-# ===== 本项目：agent 运行时与校验临时产物 =====
+# ===== 本项目：临时产物必须放 .tmp/，禁止散落在仓库根目录 =====
 .zwork/
 .tmp/
 _tmp/
+.gitcode_article.html
+.tmp_index_daily.html
 
 # ===== WorkBuddy 工作区数据（记忆 / 配置，勿删、不入库）=====
 .workbuddy/
