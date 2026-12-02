@@ -8,7 +8,7 @@
  * 数据策略：候选池自动扫描全市场（不局限库内标的）；涨停/炸板池按 date 现拉，
  * 热门人气股读 hot_stock 表（每小时 Cron 聚合东财/同花顺/雪球/淘股吧四源，表空回退东财现拉），
  * 涨幅/成交额榜补充非涨停强势股（辨识度不以涨停为前提）。
- * K 线只读 daily_bar 表；缺失（候选池票几乎不在 watchlist）或过期（最新日 < 表内最晚日）的序列
+ * K 线只读 daily_bar 表；缺失（候选池票几乎都不在表内）或过期（最新日 < 表内最晚日）的序列
  * 由 backfill.js 在 ctx.waitUntil 里后台补全：缺失全量落表、过期增量补尾；本次响应不阻塞，
  * 待补全时响应 pending>0 且缓存缩短到 15s，下一次请求即有值。基准与标的按日期对齐（factors.independence）。
  * 名称优先读 stock_list 映射，缺失才查东财。
@@ -312,7 +312,7 @@ async function computeCandidates(limit, date, env, ctx) {
   } catch { /* 回退现拉 */ }
   const dxxThemes = await dxxPromise
 
-  // 缺失（候选池票几乎都不在 watchlist）→ 后台全量拉取落表；过期 → 后台增量补尾。
+  // 缺失（候选池票几乎都不在表内）→ 后台全量拉取落表；过期 → 后台增量补尾。
   // 本次响应只用表内已有数据，不阻塞；下一次请求（缓存新鲜期已按 pending 缩短）即有值。
   const min = FACTOR_SPEC.window.breakout + FACTOR_SPEC.window.ret + 1
   let pending = 0

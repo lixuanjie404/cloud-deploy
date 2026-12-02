@@ -1,7 +1,7 @@
 /**
  * catalyst 本地配置适配层
  *
- * 所有外部配置统一来自项目上一层的 cloud-deploy.config.json（见 scripts/config.mjs）。
+ * 外部配置统一来自 .dev.vars / wrangler.jsonc（见 scripts/config.mjs）。
  * 本模块只补充 catalyst 自身的数据目录常量，外部配置统一由 scripts/config.mjs 加载。
  */
 import path from 'node:path'

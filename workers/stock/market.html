@@ -635,16 +635,6 @@
         })
       }
 
-      function fmtMoney(val) {
-        const v = Number(val)
-        if (isNaN(v)) return '--'
-        const html = Math.abs(v) > 10000
-          ? (v / 10000).toFixed(1) + '亿'
-          : v + '万'
-        const cls = v > 0 ? 'up' : (v < 0 ? 'down' : '')
-        return '<span class="' + cls + '">' + html + '</span>'
-      }
-
       function renderPlates(plates) {
         const keys = Object.keys(plates || {}).sort(function (a, b) { return Number(a) - Number(b) })
         if (!keys.length) {
@@ -654,9 +644,7 @@
         const rows = keys.map(function (k, idx) {
           const i = Number(k) - 1
           const val = plates[k]
-          const pvalue = platetype === 'strong'
-            ? val.val
-            : fmtMoney(val.val)
+          const pvalue = val.val
           const ztCount = Number(val.ztcount) || 0
           const zt = ztCount ? '<span class="zt-badge">' + ztCount + ' 涨停</span>' : ''
           return '<tr class="plate-row" data-code="' + val.code + '">' +

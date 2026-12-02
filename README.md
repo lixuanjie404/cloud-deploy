@@ -22,43 +22,28 @@
    npm install
    ```
 
-2. 准备配置文件（供本地脚本使用）。把 `config.example.json` 复制到**项目上一层目录**，重命名为 `cloud-deploy.config.json`，填入真实值：
-   - 目录结构：`<父目录>/cloud-deploy/`（项目）+ `<父目录>/cloud-deploy.config.json`（配置）
-   - 配置段：`db`（数据库）、`llm`（模型 API Key）、`xinhua`（新华财经 Key）、`dws`（钉钉 CLI 路径与群名）、`watchlist`
-   - 该文件含密钥，**不要提交到仓库**；仓库内只保留 `config.example.json` 模板
+2. 准备本地密钥。把 `.dev.vars.example` 复制为项目内 `.dev.vars`，填入 MySQL 与各服务密钥：
+   - `.dev.vars` 只放密钥和本机参数，已被 `.gitignore` 忽略。
+   - 普通 Worker 配置（模型、通道、开关、超时等）统一放在 `wrangler.jsonc`，不要在 `.dev.vars` 重复维护。
+   - 新机器用 `npm run setup` 从 `.dev.vars.enc` 解密还原 `.dev.vars`；口令走环境变量 `DEV_VARS_KEY` 或交互输入。
 
-3. 准备 Worker 运行时变量。把 `.dev.vars.example` 复制为项目内 `.dev.vars`，填入 MySQL 与 LLM 密钥（按需追加 `XINHUA_KEY`、`DINGTALK_WEBHOOK`、`DINGTALK_SECRET`）。该文件已被 `.gitignore` 忽略。
-
-   **三个配置文件的分工**（不要混淆）：
-
-   | 文件 | 用途 | 是否入库 |
-   |---|---|---|
-   | `.dev.vars.example` | 模板，列出全部可用变量与说明，无真实密钥 | 是 |
-   | `.dev.vars` | 本地实际配置，`wrangler dev` 读取并注入 Worker 运行时 | 否（含明文密钥） |
-   | `.dev.vars.enc` | `.dev.vars` 的 AES-256-GCM 加密版本，供新机器恢复 | 是 |
-
-   本地改完 `.dev.vars` 后，用 `npm run vars:seal` 重新加密入库；新机器用 `npm run setup` 解密还原 `.dev.vars`。口令走环境变量 `DEV_VARS_KEY` 或交互输入（不回显），不写入仓库。
-
-   > **本地调试不需要** `wrangler secret put`——那是把密钥写到线上 Cloudflare Worker 的命令。两者互不打通：`.dev.vars` 只作用于 `wrangler dev`，线上 secret 只作用于已部署的 Worker。
-
-   **防止忘记同步**：仓库内 `scripts/hooks/pre-commit` 会在每次提交前比对 `.dev.vars` 与 `.dev.vars.enc` 的哈希（**无需口令**），不一致就拦住提交。新机器只需一次性启用：
-
+3. 检查配置：
    ```bash
-   npm run hooks:install   # 等价于 git config core.hooksPath scripts/hooks，仅当前仓库生效
+   npm run config:check
    ```
+   检查重复配置、密钥变量名、通道密钥、废弃配置项和 `.dev.vars.enc` 同步状态；不打印任何密钥值。
 
-   启用后：
-   - 改了 `.dev.vars` → 提交前执行 `npm run vars:seal`，否则 hook 会拦下并提示
-   - 拉取到他人更新的 `.dev.vars.enc` → 执行 `npm run setup` 重新解密，否则哈希不符同样会被拦
-   - hook 会继续调用原先全局的 pre-commit（如 MQ `autoStartup` 检查），不会丢失原有保护
-   - 确需跳过（不推荐）：`git commit --no-verify`
+   **防止忘记同步**：仓库内 `scripts/hooks/pre-commit` 会比对 `.dev.vars` 与 `.dev.vars.enc` 的哈希（无需口令），不一致就拦住提交。新机器只需一次性启用：
+   ```bash
+   npm run hooks:install
+   ```
+   改了 `.dev.vars` 后，提交前执行 `npm run vars:seal` 更新加密备份。
 
 4. 启动：
    ```bash
    npm run dev              # 本地站点 http://127.0.0.1:8787
-   npm run catalyst:server  # 独立催化分析服务 http://127.0.0.1:8788（可选，线上不需要）
    ```
-   `npm run dev` 会自动从配置文件拼出 Hyperdrive 本地连接串，无需手填。
+   `npm run dev` 会自动从 `.dev.vars` 的 MySQL 参数拼出 Hyperdrive 本地连接串，无需手填。
 
 5. 同步钉钉群消息到数据库（可选）：
    ```bash
@@ -67,45 +52,73 @@
    ```
    按 `message_id` 去重、幂等，数据落 `dingtalk_message` 表。依赖本机 `dws` CLI（钉钉 OAuth），只能在本机运行；如需定时同步，用本机计划任务/cron 周期调用。
 
-   > 在受限环境（如 CodeBuddy 沙箱）中运行时，dws 访问用户主目录 `.dws`（token/日志/锁）会被拦截，报 `open ...\.dws\.data.lock: Access is denied`。此时脚本会打印真实错误并明确失败，**不会误报"无新消息"**。请在本机终端直接运行，或以绕过沙箱的方式执行。
+   > 在受限环境（如 CodeBuddy 沙箱）中运行时，dws 访问用户主目录 `.dws`（token/日志/锁）可能被拦截，报 `open ...\.dws\.data.lock: Access is denied`。脚本会输出真实错误并以非零状态退出。请在本机终端直接运行，或使用可访问该目录的执行环境。
 
-配置加载规则（见 `scripts/config.mjs`）：**环境变量 > 上一层配置文件 > 内置默认值**；也可用 `CLOUD_DEPLOY_CONFIG` 环境变量指定配置文件绝对路径。
+配置加载规则（见 `scripts/config.mjs`）：**进程环境变量 > `.dev.vars` > `wrangler.jsonc` > 内置默认值**。普通配置只在 `wrangler.jsonc` 维护；`.dev.vars` 只覆盖密钥和本机参数。
 
 > 数据库是可选的：无数据库时候选池/因子等功能仍可运行（K 线现拉东财）；`/api/db/*`、Cron 落表、分析缓存需要数据库。
+
+## 日常操作
+
+### 修改普通配置
+
+适用于模型、通道顺序、超时、开关、Cron 等，只编辑 `wrangler.jsonc`：
+
+```bash
+npm run config:check
+npm run deploy
+```
+
+### 修改密钥
+
+只编辑 `.dev.vars`。如果修改需要提交或共享给其他机器，再更新加密备份：
+
+```bash
+npm run config:check
+npm run vars:seal   # 提交前执行；仅本机临时调试可跳过
+npm run deploy
+```
+
+### 新机器恢复
+
+```bash
+npm install
+npm run setup
+npm run hooks:install
+npm run config:check
+npm run dev
+```
 
 ## 部署到 Cloudflare Workers
 
 线上只部署一个 Worker（前端资源 + API + Cron），全部功能内置。
 
-**1. 一次性配置敏感凭证**（wrangler secret，加密存储、不入库）：
-```bash
-npx wrangler secret put GROQ_API_KEY       # Groq Key（可选）
-npx wrangler secret put OPENROUTER_API_KEY # OpenRouter Key（可选）
-npx wrangler secret put XINHUA_KEY         # 新华财经 MCP Key
-npx wrangler secret put DINGTALK_WEBHOOK   # 钉钉群机器人 Webhook 地址
-npx wrangler secret put DINGTALK_SECRET    # 钉钉加签密钥（SEC 开头）
-npx wrangler secret put ZHIHU_ACCESS_SECRET # 知乎直答 Access Secret（可选，舆情视角增强用）
-```
-> 钉钉若用"自定义关键词"模式，改设 `DINGTALK_KEYWORD` 而非 `DINGTALK_SECRET`。
-
-**一键推送**：本机 `.dev.vars` 已填好密钥时，可批量推送到线上，密钥经 stdin 传递、不打印：
+**推荐流程：改一处 → 检查一次 → 部署一次**
 
 ```bash
-npm run secrets:push                                   # 推送全部已配置的 secret
-npm run secrets:push -- GROQ_API_KEY OPENROUTER_API_KEY # 只推送指定项
+npm run config:check   # 检查配置，不打印密钥值
+npm run deploy         # 自动推送 .dev.vars 中的密钥，再部署 Worker
 ```
 
-推送清单：`GROQ_API_KEY` / `OPENROUTER_API_KEY` / `MOVACLOUD_KEY` / `XINHUA_KEY` / `DINGTALK_WEBHOOK` / `DINGTALK_SECRET` / `DXX_TOKEN` / `ZHIHU_ACCESS_SECRET`。`.dev.vars` 里为空的项自动跳过。`LLM_CHAIN` / `LLM_*_BASE` / `LLM_*_MODELS` 等非敏感配置在 `wrangler.jsonc`，部署即生效，无需推送。
+- 普通配置（模型、通道、开关、超时、Cron 等）只改 `wrangler.jsonc`。
+- 密钥只改 `.dev.vars`；`npm run deploy` 会调用 `scripts/push-vars.mjs` 推送为 Cloudflare secrets。
+- `.dev.vars` 中为空的可选密钥会自动跳过；本地数据库参数不会上传。
+- 改了 `.dev.vars` 后，提交前记得执行 `npm run vars:seal` 更新加密备份。
 
-**2. 部署**：
+**只预览密钥推送**：
+
 ```bash
-npm run deploy
+npm run vars:push
+npm run vars:push -- --push
+npm run vars:push -- --push --only=GROQ_API_KEY,DXX_TOKEN
 ```
+
+推送清单：`GROQ_API_KEY` / `OPENROUTER_API_KEY` / `MOVACLOUD_KEY` / `XINHUA_KEY` / `DINGTALK_WEBHOOK` / `DINGTALK_SECRET` / `DXX_TOKEN` / `ZHIHU_ACCESS_SECRET`。脚本只打印键名与值长度，不打印任何值。
 
 部署说明：
-- `triggers.crons`、`vars`（watchlist / 指数 / LLM 通道）、`hyperdrive` 绑定均已在 `wrangler.jsonc`，无需额外配置
-- `hyperdrive` 的 `id` 指向已创建的 Hyperdrive 配置；**换 Cloudflare 账号时需换成该账号下的 id**
-- Workers 不读本地配置文件；钉钉群消息靠本机 `npm run sync:dingtalk` 落库，Worker 从库读取（钉钉开放平台限制：群机器人 Webhook 只能发不能收）
+- `triggers.crons`、`vars`（指数 / LLM 通道 / 超时）、`hyperdrive` 绑定均在 `wrangler.jsonc`。
+- `hyperdrive` 的 `id` 指向已创建的 Hyperdrive 配置；换 Cloudflare 账号时需换成该账号下的 id。
+- Workers 不读 `.dev.vars`；钉钉群消息靠本机 `npm run sync:dingtalk` 落库，Worker 从库读取。
 
 ### LLM 通道
 
@@ -115,7 +128,7 @@ npm run deploy
 LLM_CHAIN=groq,openrouter
 ```
 
-每个通道的 **url / key 变量名 / model 全部由配置提供**（无模板默认值），缺任一项即跳过该通道：
+每个通道的 **URL / 密钥变量名 / 模型必须显式配置**，缺少任一项即跳过该通道：
 
 ```dotenv
 LLM_GROQ_BASE=https://api.groq.com/openai/v1
@@ -139,7 +152,7 @@ LLM_OPENROUTER_MODELS=openrouter/free
 | ID | 能力特性 |
 |---|---|
 | `moma` | 移动云深度思考，thinking 保持 enabled |
-| `groq` | 快通道（Preview 可能被下线，稳定替代 `openai/gpt-oss-120b`） |
+| `groq` | 快通道；可用模型 `openai/gpt-oss-120b` |
 | `openrouter` | 免费模型兜底 |
 | `zhida` | 知乎直答（自定义鉴权头 / 精简请求体） |
 
@@ -158,33 +171,24 @@ LLM_OPENROUTER_MODELS=openrouter/free
 
 在知乎开放平台创建应用并取得 Access Secret（`developer.zhihu.com`）。
 
-**2. 线上启用**（三步）
+**2. 启用**
 
-> 仅当需要在**已部署的 Worker** 上生效时才做这一步；本地调试用 `.dev.vars` 即可，不必执行 `wrangler secret put`。两者是两套独立的密钥存储。
-
-```bash
-# a. 写入 secret（只写一次，加密存储；按提示粘贴 Access Secret）
-npx wrangler secret put ZHIHU_ACCESS_SECRET
-
-# b. 打开开关：把 wrangler.jsonc 中 ZHIHU_PERSPECTIVE 由 "off" 改为 "on"
-
-# c. 重新部署（vars 改动需部署才生效）
-npm run deploy
-```
-
-**3. 本地调试**
-
-在 `.dev.vars` 追加：
+在 `.dev.vars` 配置密钥：
 
 ```dotenv
 ZHIHU_ACCESS_SECRET=你的AccessSecret
-ZHIHU_PERSPECTIVE=on
-# ZHIHU_TIMEOUT=300000   # 可选，毫秒；缺省沿用 LLM_TIMEOUT
 ```
 
-`npm run dev` 后即可在本地响应中看到 `zhidaPerspective`。若只想本地开启、不影响线上，用 `.dev.vars` 覆盖开关即可，**不要改 `wrangler.jsonc`**。改完 `.dev.vars` 记得 `npm run vars:seal` 更新加密文件，否则新机器解出的不是最新配置。
+在 `wrangler.jsonc` 把 `ZHIHU_PERSPECTIVE` 由 `"off"` 改为 `"on"`，然后执行：
 
-**4. 验证**
+```bash
+npm run config:check
+npm run deploy
+```
+
+`npm run deploy` 会先推送密钥，再部署普通配置。本地运行 `npm run dev` 时会读取同一份 `wrangler.jsonc` 开关和 `.dev.vars` 密钥。改完 `.dev.vars` 记得执行 `npm run vars:seal` 更新加密备份。
+
+**3. 验证**
 
 ```bash
 curl -s -X POST 'http://127.0.0.1:8787/api/analyze' \
@@ -197,7 +201,7 @@ curl -s -X POST 'http://127.0.0.1:8787/api/analyze' \
 
 > 深度思考档较慢，超时默认沿用 `LLM_TIMEOUT`（300000ms），可用 `ZHIHU_TIMEOUT` 单独调整。思考过程 `reasoning_content` 会保留在结果的 `reasoning` 字段，**不关闭 thinking**。调用失败（额度 / 鉴权 / 网络）时该轮自动跳过并记日志，主分析结果照常返回。
 
-**5. 可选：作为通用推演通道**
+**4. 可选：作为通用推演通道**
 
 如需让直答参与主推演（而不只是舆情轮），在 `LLM_CHAIN` 加 `zhida`，并按配置驱动规则填三项：
 
@@ -209,7 +213,7 @@ LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
 ```
 
 - `zhida` 的能力特性（鉴权头 `{timestamp}` / 精简请求体 / 无工具循环）由 `workers/analyze/providers.mjs` 模板固定，不需配置
-- 本地需在 `.dev.vars` 填 `ZHIHU_ACCESS_SECRET`，线上走 `wrangler secret put ZHIHU_ACCESS_SECRET`
+- 本地需在 `.dev.vars` 填 `ZHIHU_ACCESS_SECRET`；线上由 `npm run deploy` 自动推送为 Cloudflare secret
 
 ## API 一览
 
@@ -218,7 +222,7 @@ LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
 | `/api/db/health` `/api/db/tables` `/api/db/table/:name` | GET | 数据库只读查询（可配 `DB_TABLES` 白名单） |
 | `/api/kline/*` | GET | 个股日 K（优先读表，回退现拉） |
 | `/api/intraday/*` | GET | 分时量能（含竞价） |
-| `/api/feat/*` | GET | 辨识度因子（现拉现算）；候选池热榜读 `hot_stock`（每小时四源聚合），涨幅/成交额榜补非涨停强势股 |
+| `/api/feat/*` | GET | 辨识度因子（请求时实时拉取计算）；候选池热榜读 `hot_stock`（每小时四源聚合），涨幅/成交额榜补非涨停强势股 |
 | `/api/catalyst/events` | GET | 催化事件源（钉钉从库 / 新华实时） |
 | `/api/analyze` | POST | AI 多阶分析：`{event:{title,content},refresh?}`，结果带 MySQL 缓存 |
 | `/api/push` | POST | 分析结果推送钉钉群 |
@@ -236,11 +240,14 @@ workers/            Worker 源码（main: workers/index.js）
   events.js push.js                    事件源与钉钉推送
   stock/            前端静态资源（wrangler assets）
 scripts/            本地脚本
-  config.mjs        统一配置加载器
+  config-files.mjs  .dev.vars / wrangler.jsonc 解析与加载
+  config.mjs        本地脚本配置适配
+  config-doctor.mjs 配置检查
+  deploy.mjs       推送密钥并部署
+  push-vars.mjs    密钥分类推送
   wrangler-dev.mjs  本地 dev 启动器（拼 Hyperdrive 连接串）
   sync-dingtalk.mjs 钉钉群消息同步
-  catalyst/         独立催化分析服务（本地可选）
-wrangler.jsonc      Worker 配置（vars / cron / hyperdrive / assets）
-config.example.json 上一层配置文件模板
-.dev.vars.example   本地 Worker 变量模板
+  catalyst/         钉钉事件源工具（供 sync-dingtalk.mjs 使用）
+wrangler.jsonc      Worker 普通配置（vars / cron / hyperdrive / assets）
+.dev.vars.example   本地密钥与本机参数模板
 ```

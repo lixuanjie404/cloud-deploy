@@ -28,16 +28,20 @@
 		"crons": ["5 7 * * 1-5", "30 9 * * 1-5", "0 * * * *"]
 	},
 	"vars": {
-		"WATCHLIST": "600127,002242,600519,300750,000002",
 		"INDEX_CODES": "000300",
 		"UPSERT_TAIL": "120",
 		"BACKFILL": "off",
+		"DB_TABLES": "",
+		"LLM_TIMEOUT": "300000",
+		"LLM_MAX_TOKENS": "8192",
+		"TOOLS_MAX_ROUNDS": "2",
+		"SEARCH_PROVIDER": "none",
 		/**
 		 * 知乎直答「舆情视角」增强轮开关：on 开启（需配置 ZHIHU_ACCESS_SECRET secret），off 关闭。
 		 * 开启后在催化推演的标的分析之后增加一轮知乎深度思考（模型由 LLM_ZHIDA_ROUND_MODELS 指定），
 		 * 从大众关注 / 舆情角度做定性判断，结果落在响应的 zhidaPerspective 字段；失败或跳过不阻塞主链路。
 		 */
-		"ZHIHU_PERSPECTIVE": "off",
+		"ZHIHU_PERSPECTIVE": "on",
 		/**
 		 * LLM 通道链：逗号分隔的通道 ID，顺序即优先级；第一个失败后自动切下一个。
 		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
@@ -54,7 +58,10 @@
 		"LLM_CHAIN": "groq,openrouter",
 		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
 		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
-		"LLM_GROQ_MODELS": "qwen/qwen3.8-27b",
+		"LLM_GROQ_MODELS": "openai/gpt-oss-120b",
+    "LLM_MOMA_BASE": "https://moma.cmecloud.cn/v1",
+		"LLM_MOMA_KEY_ENV": "MOVACLOUD_KEY",
+		"LLM_MOMA_MODELS": "glm-5.3",
 		"LLM_OPENROUTER_BASE": "https://openrouter.ai/api/v1",
 		"LLM_OPENROUTER_KEY_ENV": "OPENROUTER_API_KEY",
 		"LLM_OPENROUTER_MODELS": "openrouter/free",

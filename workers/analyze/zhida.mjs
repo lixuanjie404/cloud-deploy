@@ -11,6 +11,8 @@
  * 定位：可选增强轮。配置缺失或未开启开关时优雅跳过，不影响主链路。
  */
 
+import { resolveKey } from './providers.mjs'
+
 /** 从模型输出抠出首个 JSON 对象（直答不保证 response_format，靠 prompt 约束） */
 function extractJson(text) {
   const s = String(text || '').trim()
@@ -45,8 +47,7 @@ function extractJson(text) {
  */
 export async function zhidaChat(env, { model, messages, timeout } = {}) {
   const base = String(env.LLM_ZHIDA_ROUND_BASE || '').replace(/\/+$/, '')
-  const keyEnv = String(env.LLM_ZHIDA_ROUND_KEY_ENV || '').trim()
-  const secret = String(keyEnv ? (env[keyEnv] || '') : '').trim()
+  const secret = resolveKey(env, env.LLM_ZHIDA_ROUND_KEY_ENV)
   const models = String(env.LLM_ZHIDA_ROUND_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean)
   const useModel = String(model || models[0] || '').trim()
   if (!base) return { available: false, reason: '未配置 LLM_ZHIDA_ROUND_BASE' }

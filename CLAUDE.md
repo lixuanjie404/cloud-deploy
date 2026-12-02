@@ -44,22 +44,6 @@
 
 第二档字样若新增，必须同时确认它落在允许位置内（菜单 / 弹窗 / popover / 下钻页），否则改文案或下沉到交互层。
 
-### 校验脚本
-
-```bash
-python scripts/check-ui-text.py            # 日常校验，退出码 0 通过 / 1 违规
-python scripts/check-ui-text.py --verbose  # 额外打印第二档命中分布（菜单/弹窗/popover/脚本各多少处）
-```
-
-脚本固定检查四项：
-
-1. `index.html` 首屏可见区域（顶栏 / `hero-card` / `panel` 标题与说明 / 时间轴列头与节点）对第二档字样零命中；
-2. `index.html` 其余位置出现的第二档字样，必须落在 `#toolPanel` 工具集菜单、时间轴 popover 或 `<script>` 弹窗配置内；
-3. 第一档字样全站（`workers/stock` 下 html/js/css）零命中；
-4. 其他页面（下钻页）不计入违规，仅在报告中统计；规则只约束 `index.html` 直接打开时的可见文本。
-
-改完 UI 文字先跑这个脚本，再提交。
-
 ## 命令
 
 ```bash
@@ -111,8 +95,8 @@ npx wrangler hyperdrive create stock-mysql --connection-string="mysql://user:pas
 
 # 2. 把返回的 id 填到 wrangler.jsonc 的 hyperdrive 段（已预留注释模板）
 
-# 3. 本地配置：从 config.example.json 拷到项目上一层，重命名 cloud-deploy.config.json 并填值
-#    （见 README「一、在新机器上运行」）
+# 3. 本地配置：复制 .dev.vars.example 为 .dev.vars，填写密钥与 MySQL 参数
+#    普通 Worker 配置统一在 wrangler.jsonc；运行 npm run config:check 检查
 npm run dev
 ```
 
@@ -120,7 +104,7 @@ npm run dev
 
 ### 日线表 daily_bar 与后台补全（workers/backfill.js）
 
-- 辨识度候选池 `/api/feat/candidates` 的 20日收益 / 独立性等 K 线因子**只读 `daily_bar` 表**，不在请求里同步现拉。表内只有约 40 只 watchlist/催化标的 + 8 个指数，候选池票几乎都不在表里。
+- 辨识度候选池 `/api/feat/candidates` 的 20日收益 / 独立性等 K 线因子**只读 `daily_bar` 表**，不在请求里同步现拉。表内只有约 40 只催化/补拉标的 + 8 个指数，候选池票几乎都不在表里。
 - 读完表后把缺口交给 `backfill.js` 在 `ctx.waitUntil` 里后台补全，响应不阻塞：**缺失**（无数据或不足 81 根）→ 全量拉取落表；**过期**（最新日 < 表内最晚日）→ 只补尾部分（含最新日重写，刷新盘中变动）。成功后冷却 10 分钟，失败 30 秒后可重试；并发 6、总预算 25 秒。
 - 待补全时响应 `pending > 0`、`Cache-Control` 缩到 15s 且**不走 stale 复用**，补全完成后下一次请求立即重算出值。前端显示 `--` 即表示正在补全。
 - 独立性按标的最后日期对齐基准（`factors.independence`），基准过期覆盖不到时返回 `null`，不会用错位的两段相减。
@@ -141,7 +125,7 @@ npm run dev
 
 **来源角标（2026-11-25）**：网络/站内数据支撑的结论必须带角标 —— 工具结果返回 `ref`/`label`（H=人气榜、T=题材热度、P=标的热度、W#=网络检索条目），SYSTEM/guidance/CARRIER_SYSTEM 强制 evidence/onlineSignal/keyPosts 句尾带角标、禁止自造编号；`index.mjs` 用 onTool 收集 ref→label 为 `sourceLegend`，card 末尾与弹窗底部渲染图例，弹窗里 `[H]` 等由 `withRefs()` 转成可悬浮的 `.cat-ref` 上标（title=来源说明）。
 
-**模型优先级链（2026-11-25）**：服务端默认链在 `.dev.vars`（线上用 secret）`LLM_PROVIDERS`：移动云 `glm-5.3`（`moma.cmecloud.cn/v1`，推理模型，extraBody max_tokens=16384）→ 智谱 `glm-4-flash`/`glm-4.5-flash` → OpenRouter。**浏览器入口**：催化推演弹窗「模型」按钮，优先级列表存 localStorage（`cat_llm_providers_v1`），随 POST body `providers` 下发；`normalizeProviders(env, browser)` 合并规则 = 浏览器条目在前（base/key/models 缺一即跳过，最多 6 条，不收 extraBody）、服务端链兑底；任一通道失败自动切下一个。注意：移动云账号可用模型名是 `glm-5.3`（curl 里的 `zhipu/glm-5.3` 会 402 subscription_required）；glm-5.3 支持 function calling 与 `tool_choice=required`（已实测）。
+**模型优先级链（2026-11-25）**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`，密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底，但日常配置只需维护 `wrangler.jsonc` 与 `.dev.vars`。
 
 ### 今日进度 · 量能图
 
@@ -151,11 +135,6 @@ npm run dev
 
 图上是两市当日累计成交额曲线，虚线是上一交易日全天成交额（两市之和）；顶部三个数字为今日累计 / 昨日全天 / 按当前进度折算的预测值。
 
-### 已切回：duanxianxia 量能页（2026-10-29）
-
-- `https://www.duanxianxia.cn/web/amount` 依赖的腾讯分时接口（`web.ifzq.gtimg.cn`）在 2026-10-22 曾返回 501 + WAF 跳转页，导致图表空白；2026-10-29 复测已恢复 200，**已把 iframe 切回原版**。
-- 它的优点：今日量能 / 预测量能 / 昨日量能对照（用户偏好其呈现方式）。
-- 备用方案保留：`/amount`（`workers/stock/amount.html`，东方财富源）与 `GET /api/intraday/amount` 未删除；再遇 WAF 拦截时把 iframe src 改回 `/amount?theme=<dark|light>` 即可。恢复自检：`curl -s -o NUL -w "%{http_code}" "https://web.ifzq.gtimg.cn/appstock/app/minute/query?_var=&code=sh000001&r=0.1"`，200 即可用。
 
 ### 分时 / 日线窗口（含集合竞价）
 
@@ -179,7 +158,7 @@ npm run dev
 
 ## 配置
 
-- **统一配置文件**：项目上一层的 `cloud-deploy.config.json`（模板 `config.example.json`）。专案不再直接引用 ai-stock / ai+stock 的项目文件。`scripts/config.mjs` 是唯一加载器，优先级：环境变量 > 配置文件 > 默认值。新机器运行 = 拉取项目 + 拷配置文件到上一层。详见 README。
+- **统一配置入口**：普通 Worker 配置只在 `wrangler.jsonc`；密钥与本机参数只在 `.dev.vars`。`scripts/config.mjs` 供本地脚本使用，优先级：进程环境变量 > `.dev.vars` > `wrangler.jsonc` > 默认值。发布流程为 `npm run config:check` → `npm run deploy`，部署命令会自动推送密钥。详见 README。
 - **`wrangler.jsonc`**: Cloudflare Workers 配置 — 使用 `workers/index.js` 作为入口，静态资源来自 `workers/stock/`，启用 Node.js 兼容性。核心展示功能纯 fetch 东财、部署即用；`hyperdrive` id 换账号时需改。
 
 ## 代码规范

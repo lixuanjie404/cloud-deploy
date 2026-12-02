@@ -4,17 +4,15 @@
   "type": "module",
   "scripts": {
     "//deploy": "部署单 Worker（前端资源 + API + Cron）到 Cloudflare",
-    "deploy": "wrangler deploy",
+    "config:check": "node scripts/config-doctor.mjs",
+    "vars:push": "node scripts/push-vars.mjs",
+    "deploy": "node scripts/deploy.mjs",
     "//dev": "本地启动 http://127.0.0.1:8787（自动拼 Hyperdrive 连接串）",
     "dev": "node scripts/wrangler-dev.mjs",
     "//start": "同 dev，别名",
     "start": "node scripts/wrangler-dev.mjs",
-    "//catalyst:server": "可选：独立催化分析服务 http://127.0.0.1:8788（线上不需要）",
-    "catalyst:server": "node scripts/catalyst/server.mjs",
     "//sync:dingtalk": "本机同步钉钉群消息到 MySQL（依赖 dws CLI，需绕过沙箱运行）",
     "sync:dingtalk": "node scripts/sync-dingtalk.mjs",
-    "//cf-typegen": "按 wrangler.jsonc 生成 Cloudflare 类型定义",
-    "cf-typegen": "wrangler types",
     "//setup": "新机器：用口令解密 .dev.vars.enc → .dev.vars",
     "setup": "node scripts/dev-vars.mjs open",
     "//hooks:install": "新机器一次性启用仓库内 pre-commit hook（防止忘记 seal）",
@@ -22,9 +20,7 @@
     "//vars:seal": "改完 .dev.vars 后重新加密入库（每次改配置后必做）",
     "vars:seal": "node scripts/dev-vars.mjs seal",
     "//vars:check": "提交前比对 .dev.vars 与 .dev.vars.enc 是否同步（无需口令，hook 自动调用）",
-    "vars:check": "node scripts/check-vars-sync.mjs",
-    "//secrets:push": "把 .dev.vars 里的密钥推送到线上 Worker（wrangler secret put）",
-    "secrets:push": "node scripts/push-secrets.mjs"
+    "vars:check": "node scripts/check-vars-sync.mjs"
   },
   "dependencies": {
     "compression": "^1.8.0",

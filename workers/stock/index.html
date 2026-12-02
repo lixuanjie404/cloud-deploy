@@ -739,22 +739,6 @@
       .cat-layer ul { margin: 0; padding-left: 18px; font-size: 11px; line-height: 1.7; }
       .cat-falsifier { font-size: 11px; color: var(--muted); border-top: 1px dashed var(--timeline-border); padding-top: 8px; margin-top: 8px; line-height: 1.6; }
       .cat-ref { color: var(--accent); font-size: 9px; font-weight: 600; cursor: help; vertical-align: super; }
-      .cat-model-btn { font-size: 11px; padding: 2px 8px; border: 1px solid var(--timeline-border); border-radius: 3px; background: transparent; color: var(--muted); cursor: pointer; margin-right: 6px; }
-      .cat-model-btn:hover { color: var(--accent); border-color: var(--accent); }
-      .cat-model-panel { position: absolute; top: 34px; left: 10px; right: 10px; z-index: 40; background: var(--card); border: 1px solid var(--timeline-border); border-radius: 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18); padding: 10px; max-height: 72%; overflow: auto; font-size: 11px; }
-      .cmp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-weight: 600; color: var(--accent); }
-      .cmp-head button { background: transparent; border: none; cursor: pointer; color: var(--muted); font-size: 12px; }
-      .cmp-row { display: grid; grid-template-columns: 76px 1fr 1fr 1fr auto; gap: 4px; margin-bottom: 6px; align-items: center; }
-      .cmp-row input { font-size: 11px; padding: 3px 4px; border: 1px solid var(--timeline-border); border-radius: 3px; background: transparent; color: inherit; min-width: 0; }
-      .cmp-row .cmp-ops { display: flex; gap: 2px; }
-      .cmp-op { padding: 2px 5px; font-size: 10px; border: 1px solid var(--timeline-border); background: transparent; color: var(--muted); border-radius: 3px; cursor: pointer; }
-      .cmp-op:hover { color: var(--accent); border-color: var(--accent); }
-      .cmp-actions { display: flex; gap: 6px; margin: 6px 0; }
-      .cmp-actions button { font-size: 11px; padding: 3px 8px; border: 1px solid var(--timeline-border); background: transparent; color: var(--muted); border-radius: 3px; cursor: pointer; }
-      .cmp-actions button:hover { color: var(--accent); border-color: var(--accent); }
-      .cmp-hint { font-size: 10px; color: var(--muted); line-height: 1.6; border-top: 1px dashed var(--timeline-border); padding-top: 6px; }
-      .cmp-hint code { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--accent); font-size: 10px; }
-      .cmp-hint b { color: var(--accent); font-weight: 600; }
       .cat-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
       .cat-table th { text-align: left; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--timeline-border); padding: 4px 5px; }
       .cat-table td { border-bottom: 1px solid var(--timeline-border); padding: 4px 5px; }
@@ -1959,22 +1943,7 @@
 <div class="catalyst-dialog" id="catalystDialog" role="dialog" aria-modal="false">
   <div class="cat-head" id="catalystHead">
     <h3>催化推演<span class="meta" id="catMeta">近期事件 · 等待加载</span></h3>
-    <button type="button" class="cat-model-btn" id="catModelBtn" title="模型优先级配置（保存在浏览器）">模型</button>
     <button type="button" class="cat-close" id="catClose" title="关闭">✕</button>
-  </div>
-  <div class="cat-model-panel" id="catModelPanel" hidden>
-    <div class="cmp-head"><span>模型优先级（按序尝试；保存在浏览器）</span><button type="button" id="catModelClose" title="收起">✕</button></div>
-    <div id="catModelRows"></div>
-    <div class="cmp-actions">
-      <button type="button" id="catModelAdd">+ 添加通道</button>
-      <button type="button" id="catModelSave">保存</button>
-      <button type="button" id="catModelClear">清空（用服务端默认链）</button>
-    </div>
-    <div class="cmp-hint">
-      <div><b>API 地址</b>填 OpenAI 兼容的「根地址」：以 <code>https://</code> 开头、写到版本号为止，<b>不要</b>带 <code>/chat/completions</code>（程序自动拼）、结尾<b>不要</b>加 <code>/</code>。</div>
-      <div>常用：Groq <code>https://api.groq.com/openai/v1</code>（模型 <code>qwen/qwen3.8-27b</code>）· OpenRouter <code>https://openrouter.ai/api/v1</code> · 移动云 <code>https://moma.cmecloud.cn/v1</code>。</div>
-      <div>服务端默认链由 <code>LLM_CHAIN</code> 配置（逗号分隔的通道 ID，如 <code>groq,openrouter</code>），第一个失败自动切下一个；这里手动配置的通道优先于服务端链。密钥仅存浏览器 localStorage，随分析请求发送，服务端不落库。</div>
-    </div>
   </div>
   <div class="cat-body">
     <div class="cat-events">
@@ -4018,99 +3987,6 @@
       return d
     })
   }
-  // ===== 模型优先级配置（保存在浏览器 localStorage，随分析请求下发；服务端链兑底） =====
-  const CAT_PROVIDERS_KEY = 'cat_llm_providers_v1'
-  let catModelRows = []
-
-  function loadCatProviders () {
-    try {
-      const v = JSON.parse(localStorage.getItem(CAT_PROVIDERS_KEY) || '[]')
-      return Array.isArray(v) ? v.filter(function (p) { return p && p.base && p.key && p.models }) : []
-    } catch (e) { return [] }
-  }
-
-  function renderCatModelRows () {
-    const box = document.getElementById('catModelRows')
-    box.innerHTML = ''
-    if (!catModelRows.length) {
-      box.innerHTML = '<div class="cat-empty">未配置 —— 使用服务端默认链（Groq qwen3.8-27b → OpenRouter）</div>'
-      return
-    }
-    catModelRows.forEach(function (p, i) {
-      const row = document.createElement('div')
-      row.className = 'cmp-row'
-      row.innerHTML =
-        '<input class="cmp-label" placeholder="名称" maxlength="20">' +
-        '<input class="cmp-base" placeholder="API 根地址 https://…（不带 /chat/completions）" autocomplete="off">' +
-        '<input class="cmp-key" type="password" placeholder="密钥" autocomplete="new-password">' +
-        '<input class="cmp-models" placeholder="模型名（逗号分隔）" autocomplete="off">' +
-        '<span class="cmp-ops">' +
-        '<button type="button" class="cmp-op" data-op="up" data-i="' + i + '" title="上移">↑</button>' +
-        '<button type="button" class="cmp-op" data-op="down" data-i="' + i + '" title="下移">↓</button>' +
-        '<button type="button" class="cmp-op" data-op="del" data-i="' + i + '" title="删除">✕</button>' +
-        '</span>'
-      row.querySelector('.cmp-label').value = p.label || ''
-      row.querySelector('.cmp-base').value = p.base || ''
-      row.querySelector('.cmp-key').value = p.key || ''
-      row.querySelector('.cmp-models').value = Array.isArray(p.models) ? p.models.join(',') : (p.models || '')
-      box.appendChild(row)
-    })
-  }
-
-  function catModelRowValues () {
-    return Array.prototype.map.call(document.querySelectorAll('#catModelRows .cmp-row'), function (row) {
-      return {
-        label: row.querySelector('.cmp-label').value.trim(),
-        base: row.querySelector('.cmp-base').value.trim(),
-        key: row.querySelector('.cmp-key').value.trim(),
-        models: row.querySelector('.cmp-models').value.trim(),
-      }
-    }).filter(function (p) { return p.base && p.key && p.models })
-  }
-
-  function openCatModelPanel () {
-    catModelRows = loadCatProviders()
-    renderCatModelRows()
-    document.getElementById('catModelPanel').hidden = false
-  }
-
-  function bindCatModelPanel () {
-    document.getElementById('catModelBtn').onclick = openCatModelPanel
-    document.getElementById('catModelClose').onclick = function () { document.getElementById('catModelPanel').hidden = true }
-    document.getElementById('catModelAdd').onclick = function () {
-      catModelRows = catModelRowValues()
-      catModelRows.push({ label: '', base: '', key: '', models: '' })
-      renderCatModelRows()
-    }
-    document.getElementById('catModelSave').onclick = function () {
-      catModelRows = catModelRowValues()
-      localStorage.setItem(CAT_PROVIDERS_KEY, JSON.stringify(catModelRows))
-      renderCatModelRows()
-      document.getElementById('catModelPanel').hidden = true
-      document.getElementById('catMsg').textContent = '模型优先级已保存（' + catModelRows.length + ' 个通道）'
-    }
-    document.getElementById('catModelClear').onclick = function () {
-      localStorage.removeItem(CAT_PROVIDERS_KEY)
-      catModelRows = []
-      renderCatModelRows()
-      document.getElementById('catMsg').textContent = '已清空，将使用服务端默认链'
-    }
-    document.getElementById('catModelRows').addEventListener('click', function (e) {
-      const op = e.target.closest('.cmp-op')
-      if (!op) return
-      catModelRows = catModelRowValues()
-      const i = Number(op.getAttribute('data-i'))
-      if (op.getAttribute('data-op') === 'up' && i > 0) {
-        const t = catModelRows[i - 1]; catModelRows[i - 1] = catModelRows[i]; catModelRows[i] = t
-      } else if (op.getAttribute('data-op') === 'down' && i < catModelRows.length - 1) {
-        const t = catModelRows[i + 1]; catModelRows[i + 1] = catModelRows[i]; catModelRows[i] = t
-      } else if (op.getAttribute('data-op') === 'del') {
-        catModelRows.splice(i, 1)
-      }
-      renderCatModelRows()
-    })
-  }
-
   function catEsc (s) {
     return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]
@@ -4452,7 +4328,7 @@
     document.getElementById('catReanalyze').disabled = true
     catApi('/api/analyze/tasks', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event: catCurrent, refresh: !!refresh, providers: loadCatProviders() })
+      body: JSON.stringify({ event: catCurrent, refresh: !!refresh })
     }).then(function (d) {
       if (seq !== catAnalyzeSeq) return
       detail.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>任务已入队（' +
@@ -4475,7 +4351,6 @@
     catShowView($(this).attr('data-view'))
   })
   $('#catalystBtn').on('click', openCatDialog)
-  bindCatModelPanel()
   $(document).on('click', '.cat-toggle', function (ev) {
     ev.preventDefault(); ev.stopPropagation()
     const i = $(this).attr('data-toggle')

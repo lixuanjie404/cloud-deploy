@@ -64,6 +64,8 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 .env.test.local
 .env.production.local
 .dev.vars
+# 旧配置已移除，避免误提交含密钥的旧文件
+cloud-deploy.config.json
 # .dev.vars.enc 是加密后的配置，可入库；新机器 npm run setup 解密
 
 # ===== 编辑器 / IDE =====

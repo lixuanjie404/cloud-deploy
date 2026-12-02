@@ -41,3 +41,18 @@ export function parseChain(raw) {
     .map((s) => s.trim().toLowerCase())
     .filter((s, i, a) => s && Object.prototype.hasOwnProperty.call(PROVIDER_TEMPLATES, s) && a.indexOf(s) === i)
 }
+
+/**
+ * 取通道密钥。`*_KEY_ENV` 有两种写法，两种都认：
+ *   1. 变量名（推荐）：KEY_ENV=GROQ_API_KEY，真实密钥放在同名变量里（线上 secret / 本地 .dev.vars）
+ *   2. 直接写密钥：KEY_ENV=sk-xxx，本地 .dev.vars 图省事时常见
+ * 判定：env 里存在该名字就用 env 的值（存在但为空 → 返回空，按未配置处理）；
+ * env 里没有这个名字，就把值本身当密钥用。
+ */
+export function resolveKey(env, keyEnv) {
+  const name = String(keyEnv || '').trim()
+  if (!name) return ''
+  const v = env ? env[name] : undefined
+  if (v !== undefined && v !== null) return String(v).trim()
+  return name
+}

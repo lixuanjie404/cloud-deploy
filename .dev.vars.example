@@ -1,83 +1,39 @@
-# 本地调试用：复制为 .dev.vars（该文件已被 .gitignore 忽略）
-#
-# 一、Hyperdrive 本地模拟（wrangler 4.20.5 起，wrangler dev 强制要求）
-#   wrangler 会校验 WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE
-#   （末尾 HYPERDRIVE = wrangler.jsonc 里的 binding 名）。报错里的 "Postgres"
-#   是通用文案，本项目用 mysql:// 连接串即可，不用真的装 Postgres。
-#
-#   注意：这个变量是 wrangler 进程自己读的，只认 shell 环境变量或 .env；
-#   写在 .dev.vars 里不会生效（.dev.vars 只注入 Worker 运行时）。
-#   所以推荐直接用 `npm run dev`：scripts/wrangler-dev.mjs 会拿下面的
-#   MYSQL_*（或 DB_*）自动拼成 mysql:// 连接串并注入，无需手填、无需提交口令。
-#
-#   若坚持直接跑 `npx wrangler dev`，两种方式二选一：
-#     a) 在 .env 里写完整连接串（.env 同样被 .gitignore 忽略）：
-#        WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="mysql://user:pass@host:3306/db"
-#     b) 在 wrangler.jsonc 的 hyperdrive 段加 "localConnectionString"（含明文口令，不建议提交）
-#   新版 wrangler 也接受 CLOUDFLARE_ 前缀，本项目锁定的 4.20.5 只认 WRANGLER_ 前缀。
-#   `wrangler dev --remote` 走云端 Hyperdrive，不需要这个变量。
-#
-# 二、数据库直连回退（不启用 Hyperdrive 时，db.js / kline.js 使用）
-#   db.js 读 DB_*；kline.js 兼容 DB_* 与 MYSQL_*。
-#   下面是占位值，请复制为 .dev.vars 后填真实值，切勿把口令提交进仓库。
+# 本地开发与密钥配置：复制为 .dev.vars（已被 .gitignore 忽略）。
+# 普通 Worker 配置统一放在 wrangler.jsonc，这里不要重复维护 LLM_CHAIN / 模型 / 开关等参数。
 
+# 一、MySQL 本地连接（npm run dev 与本地脚本使用；线上走 Hyperdrive）
 MYSQL_HOST=db.example.com
 MYSQL_PORT=3306
 MYSQL_USERNAME=app_ro
 MYSQL_PASSWORD=
 MYSQL_DATABASE=market
 
-# db.js 的直连参数（与上面等价，二选一即可）
-# DB_HOST=db.example.com
-# DB_PORT=3306
-# DB_USER=app_ro
-# DB_PASSWORD=
-# DB_NAME=market
+# 可选：本地直连 SSL / 表白名单；普通 Worker 配置优先在 wrangler.jsonc 管理
 # DB_SSL=on
+# DB_SSL_INSECURE=on
 
-# 可选白名单：只允许读取这些表，逗号分隔；留空表示可读全库（不建议）
-DB_TABLES=
-
-# 三、LLM 通道（AI 催化分析，线上走 wrangler secret，本地写这里）
-#   LLM_CHAIN 是逗号分隔的通道 ID，顺序即优先级：第一个失败（额度/网络/输出非法）自动切下一个，
-#   每个通道最多重试 2 次。每个通道的 url/key/model 全部由配置提供（无模板默认）：
-#     LLM_<ID>_BASE      OpenAI 兼容根地址（必填）
-#     LLM_<ID>_KEY_ENV   密钥变量名（指向下面某个 KEY 变量；线上走 wrangler secret），必填
-#     LLM_<ID>_MODELS    逗号分隔模型列表（必填）
-#   三项缺一则跳过该通道。能力特性（moma thinking / zhida 鉴权头）由代码模板提供。
-#   可选 ID：moma / groq / openrouter / zhida。
-LLM_CHAIN=moma,openrouter
-LLM_MOMA_BASE=https://moma.cmecloud.cn/v1
-LLM_MOMA_KEY_ENV=MOVACLOUD_KEY
-LLM_MOMA_MODELS=glm-5.3
-LLM_OPENROUTER_BASE=https://openrouter.ai/api/v1
-LLM_OPENROUTER_KEY_ENV=OPENROUTER_API_KEY
-LLM_OPENROUTER_MODELS=deepseek/deepseek-chat
-# 各通道密钥（LLM_<ID>_KEY_ENV 指向下面这些变量名；线上走 wrangler secret put）
+# 二、密钥（线上由 npm run deploy 自动推送为 Cloudflare secrets）
+# LLM_CHAIN 中包含哪个通道，就需要对应密钥；未使用的通道可留空。
 MOVACLOUD_KEY=
 GROQ_API_KEY=
 OPENROUTER_API_KEY=
-LLM_TIMEOUT=300000
-
-# 独立路径（知乎舆情轮）：配置驱动，无硬编码默认值；BASE / KEY_ENV / MODELS 三件套。
-# 简称消歧不单独配置，固定使用 LLM_CHAIN 最后一个通道的模型。
-LLM_ZHIDA_ROUND_BASE=https://developer.zhihu.com/v1
-LLM_ZHIDA_ROUND_KEY_ENV=ZHIHU_ACCESS_SECRET
-LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
-# LLM_MAX_TOKENS=4000
-# TOOLS_MAX_ROUNDS=5
-
-# 知乎直答（可选）：AI 催化推演的「舆情视角」增强轮
-#   ZHIHU_ACCESS_SECRET 为知乎开放平台 Access Secret；留空则增强轮自动跳过，主链路不受影响。
-#   ZHIHU_PERSPECTIVE=on 才启用增强轮（默认 off，见 wrangler.jsonc）；
-#   模型 / 地址 / 密钥变量名由上面的 LLM_ZHIDA_ROUND_* 三件套决定（示例为 zhida-thinking-1p5）。
-#   ZHIHU_TIMEOUT 可选，毫秒；缺省用 LLM_TIMEOUT（300000）。
 ZHIHU_ACCESS_SECRET=
-ZHIHU_PERSPECTIVE=off
-# ZHIHU_TIMEOUT=300000
 
-# 四、duanxianxia 异动解析代理（辨识度候选池的炒作题材）
-#   登录 duanxianxia.com 后取 localStorage['app:auth-token:v1'] 里的 accessToken。
-#   JWT 约 3 天过期，失效（401）需更换；线上走 wrangler secret put DXX_TOKEN。
-#   免费账号每日次数有限：接口侧已做缓存与每次现拉预算，未覆盖标的回退同花顺涨停解析。
+# 新华财经、钉钉、duanxianxia
+XINHUA_KEY=
+DINGTALK_WEBHOOK=
+DINGTALK_SECRET=
 DXX_TOKEN=
+
+# 可选联网搜索；SEARCH_PROVIDER 在 wrangler.jsonc 中设置
+# SEARCH_API_KEY=
+
+# 三、仅本机脚本使用
+# dws CLI 入口与群名（npm run sync:dingtalk）
+DWS_ENTRY=C:/Users/<你的用户名>/.workbuddy/binaries/node/cli-connector-packages/node_modules/dingtalk-workspace-cli/bin/dws.js
+DWS_GROUP=每日调研──破晓📈
+
+# 本地 catalyst 单次 LLM 调用参数（可选）
+# LLM_SAMPLES=1
+# LLM_TEMPERATURE=0.2
+# XINHUA_TIMEOUT=60000

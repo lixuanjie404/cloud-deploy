@@ -8,7 +8,6 @@
  * HTTP 读接口（db/kline/intraday/feat）保持只读。
  *
  * 数据口径：
- *   - watchlist 标的：adjust = 'raw'
  *   - 基准指数：adjust = 'idx'
  *
  * 两种模式：
@@ -108,22 +107,16 @@ export async function scheduled(controller, env, ctx) {
   if (cron === '30 9 * * 1-5' || cron === 'SECTOR') return pullSectorShare(env)
 
   const started = Date.now()
-  const watchlist = listOf(env.WATCHLIST)
   const indexes = listOf(env.INDEX_CODES)
   const backfill = env.BACKFILL === 'on' || (controller && controller.cron === 'BACKFILL')
   const tail = backfill ? 0 : Math.max(60, Number(env.UPSERT_TAIL) || 120)
 
-  if (!watchlist.length && !indexes.length) {
-    console.log('[cron] 未配置 WATCHLIST / INDEX_CODES，跳过')
+  if (!indexes.length) {
+    console.log('[cron] 未配置 INDEX_CODES，跳过')
     return
   }
 
   const results = []
-
-  for (const code of watchlist) {
-    if (!/^\d{6}$/.test(code)) { console.log('[cron] 非法代码跳过', code); continue }
-    results.push(await pullOne(env, code, 'raw', stockSecid(code), tail))
-  }
 
   for (const code of indexes) {
     if (!/^\d{6}$/.test(code)) { console.log('[cron] 非法指数代码跳过', code); continue }
@@ -142,12 +135,8 @@ function mode(backfill) {
 
 /** 供本地 test-scheduled 与诊断复用的导出（不暴露 HTTP） */
 export async function runBackfill(env) {
-  const watchlist = listOf(env.WATCHLIST)
   const indexes = listOf(env.INDEX_CODES)
   const results = []
-  for (const code of watchlist) {
-    if (/^\d{6}$/.test(code)) results.push(await pullOne(env, code, 'raw', stockSecid(code), 0))
-  }
   for (const code of indexes) {
     if (/^\d{6}$/.test(code)) results.push(await pullOne(env, indexDbCode(code) || code, 'idx', INDEXES[code] || stockSecid(code), 0))
   }

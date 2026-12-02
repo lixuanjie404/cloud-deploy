@@ -10,7 +10,7 @@
  */
 
 import { executeTool } from './tools.mjs'
-import { PROVIDER_TEMPLATES, parseChain } from './providers.mjs'
+import { PROVIDER_TEMPLATES, parseChain, resolveKey } from './providers.mjs'
 
 function extractJson(text) {
   const s = String(text || '').trim()
@@ -62,7 +62,7 @@ function normalizeBrowserProviders(browserProviders) {
 /**
  * 把通道 ID 归一为对象。base / keyEnv / models **全部来自配置**（无模板默认值）：
  *   LLM_<ID>_BASE     OpenAI 兼容根地址（必填）
- *   LLM_<ID>_KEY_ENV  密钥变量名，线上 secret / 本地 .dev.vars（必填）
+ *   LLM_<ID>_KEY_ENV  密钥变量名（或直接写密钥），线上 secret / 本地 .dev.vars（必填）
  *   LLM_<ID>_MODELS   逗号分隔模型列表（必填）
  * 三项缺一即跳过该通道。能力特性（extraBody/headers/minimalBody/noTools）取 PROVIDER_TEMPLATES，
  * 不暴露覆盖，避免误关 thinking 或破坏鉴权。
@@ -70,8 +70,7 @@ function normalizeBrowserProviders(browserProviders) {
 function fromTemplate(id, env) {
   const prefix = 'LLM_' + id.toUpperCase() + '_'
   const base = String(env[prefix + 'BASE'] || '').replace(/\/+$/, '')
-  const keyEnv = String(env[prefix + 'KEY_ENV'] || '').trim()
-  const key = String(keyEnv ? (env[keyEnv] || '') : '').trim()
+  const key = resolveKey(env, env[prefix + 'KEY_ENV'])
   const rawModels = env[prefix + 'MODELS']
   const models = String(rawModels || '').split(',').map((s) => s.trim()).filter(Boolean)
   if (!base || !key || !models.length) {
@@ -97,7 +96,7 @@ function fromLegacyJson(raw, env) {
     if (!Array.isArray(arr) || !arr.length) return []
     return arr.map((p) => ({
       base: String(p.base || '').replace(/\/+$/, ''),
-      key: String(p.keyEnv ? (env[p.keyEnv] || '') : (p.key || '')),
+      key: p.keyEnv ? resolveKey(env, p.keyEnv) : String(p.key || ''),
       models: Array.isArray(p.models)
         ? p.models.map(String).filter(Boolean)
         : String(p.models || '').split(',').map((s) => s.trim()).filter(Boolean),

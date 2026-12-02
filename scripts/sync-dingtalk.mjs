@@ -7,7 +7,7 @@
  * 流程：dws CLI 拉群消息 → 解析为结构化记录 → upsert 到 dingtalk_message 表。
  * 按 message_id 去重（幂等，重复跑不重复写）。
  *
- * 配置来自项目上一层的 cloud-deploy.config.json（db / dws 段），见 scripts/config.mjs。
+ * 配置来自 .dev.vars（数据库 / DWS），见 scripts/config.mjs。
  * 注意：dws CLI 依赖本机钉钉 OAuth，故本脚本只能在本机跑，不能搬上 Workers。
  */
 import { createConnection } from 'mysql2/promise'
@@ -90,7 +90,7 @@ async function main() {
   // 3. 写库（分批，幂等 upsert）
   const db = dbConfig()
   if (!db.host || !db.user || !db.database) {
-    console.error('[sync] 未配置数据库：请检查 cloud-deploy.config.json 的 db 段')
+    console.error('[sync] 未配置数据库：请在 .dev.vars 配置 MYSQL_* 或 DB_*')
     process.exitCode = 1
     return
   }
