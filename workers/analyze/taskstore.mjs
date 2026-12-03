@@ -163,6 +163,31 @@ function rowToTask(r) {
   }
 }
 
+/** 同一消息仍在排队/运行的任务，用于重复点击时复用 */
+export async function findActiveTaskByEvent(env, eventKey) {
+  return withTaskDb(env, async (conn) => {
+    const [rows] = await conn.query(
+      "SELECT id,status FROM catalyst_analysis_task WHERE event_key=? AND status IN ('queued','running') " +
+      'ORDER BY created_at DESC LIMIT 1',
+      [eventKey],
+    )
+    return rows[0] || null
+  })
+}
+
+/** 缓存表异常时，回退复用该消息最近一次成功任务的结果 */
+export async function findLatestDoneTaskByEvent(env, eventKey) {
+  return withTaskDb(env, async (conn) => {
+    const [rows] = await conn.query(
+      "SELECT id,result,updated_at FROM catalyst_analysis_task WHERE event_key=? AND status='done' AND result IS NOT NULL " +
+      'ORDER BY updated_at DESC LIMIT 1',
+      [eventKey],
+    )
+    if (!rows.length) return null
+    return { id: rows[0].id, result: parseJson(rows[0].result, null), cachedAt: String(rows[0].updated_at || '') }
+  })
+}
+
 /** 单个任务（含 request / result）；无记录返回 null */
 export async function getTask(env, id) {
   return withTaskDb(env, async (conn) => {

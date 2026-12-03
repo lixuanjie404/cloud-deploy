@@ -112,6 +112,8 @@
           display: flex;
           align-items: center;
           gap: 12px;
+          flex-wrap: wrap;
+          justify-content: flex-end;
       }
 
       .monitor-dropdown {
@@ -730,8 +732,13 @@
       .cat-event.is-active { background: var(--accent-soft); border-left: 3px solid var(--accent); padding-left: 9px; }
       .cat-event .t { font-size: 12px; line-height: 1.5; }
       .cat-event .m { font-size: 10px; color: var(--muted); margin-top: 4px; }
-      .cat-event .cat-toggle { margin-left: 8px; padding: 0 5px; font-size: 10px; color: var(--accent); border: 1px solid var(--timeline-border); border-radius: 3px; }
-      .cat-preview { margin-top: 8px; padding: 8px 10px; max-height: 240px; overflow-y: auto; background: var(--accent-soft); border: 1px solid var(--timeline-border); border-radius: 4px; font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+      .cat-message-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+      .cat-message-title { flex: 1; font-size: 13px; font-weight: 600; line-height: 1.5; }
+      .cat-message-meta { font-size: 10px; color: var(--muted); margin-bottom: 10px; }
+      .cat-message-body { font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+      .cat-msg-btn { font-family: inherit; font-size: 11px; padding: 4px 12px; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: #fff; cursor: pointer; white-space: nowrap; }
+      .cat-msg-btn:hover { opacity: .9; }
+      .cat-analysis { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--timeline-border); }
       .cat-src { display: inline-block; font-size: 10px; padding: 0 5px; border: 1px solid var(--timeline-border); border-radius: 3px; margin-right: 6px; }
       .cat-detail { flex: 1; overflow-y: auto; padding: 12px 14px; min-width: 0; }
       .cat-layer { margin-bottom: 10px; }
@@ -779,6 +786,7 @@
       .cat-progress { padding: 12px 14px; font-size: 12px; }
       .cat-progress-head { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); margin-bottom: 10px; }
       .cat-progress-head .cat-spinner { width: 11px; height: 11px; }
+      .cat-elapsed { font-size: 11px; color: var(--accent); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
       .cat-steps { position: relative; margin: 0; padding: 0 0 0 20px; list-style: none; }
       .cat-steps:before { content: ""; position: absolute; left: 6px; top: 6px; bottom: 6px; width: 1px; background: var(--timeline-border); }
       .cat-step { position: relative; display: flex; align-items: center; gap: 8px; padding: 5px 0; color: var(--muted); }
@@ -795,6 +803,13 @@
       .cat-thinking summary:before { content: "▸ "; color: var(--accent); }
       .cat-thinking[open] summary:before { content: "▾ "; }
       .cat-thinking-body { max-height: 220px; overflow-y: auto; margin: 0; padding: 0 10px 10px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.65; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+      .cat-thinking-segment + .cat-thinking-segment { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--timeline-border); }
+      .cat-thinking-meta { margin-bottom: 4px; color: var(--accent); font-size: 10px; }
+      .cat-thinking-text { white-space: pre-wrap; word-break: break-word; }
+      .cat-request-meta { margin-bottom: 6px; color: var(--accent); font-size: 10px; word-break: break-all; }
+      .cat-request-payload { max-height: 320px; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+      .cat-copy-request { margin-top: 8px; padding: 4px 9px; border: 1px solid var(--timeline-border); border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-size: 11px; cursor: pointer; }
+      .cat-copy-request:hover { border-color: var(--accent); color: var(--accent); }
 
       /* 低打扰外链：平时几乎隐形，悬停才浮现下划线 */
       .panel a.quiet-link {
@@ -1651,7 +1666,12 @@
           <a href="javascript:void(0)" id="ztlive"><span>🟡</span><span>实时监控</span></a>
         </div>
       </div>
-      <button class="ghost-btn" id="gotoWorkflow">工作流程</button>
+      <div class="monitor-dropdown" id="supportDropdown">
+        <button class="ghost-btn monitor-trigger" id="supportTrigger">其他支持 ▾</button>
+        <div class="monitor-menu" id="supportMenu">
+          <a href="javascript:void(0)" id="llmLogEntry"><span>模型请求记录</span></a>
+        </div>
+      </div>
       <button class="primary-btn" id="openNews">开始工作</button>
     </div>
   </header>
@@ -2066,7 +2086,6 @@
     '3': function() { $('#yidong').trigger('click') },
     '4': function() { $('#ztlive').trigger('click') },
     '5': function() { $('#fupan').trigger('click') },
-    't': function() { $('#gotoWorkflow').trigger('click') },
     '?': function() { showShortcutsHelp() }
   }
 
@@ -2075,7 +2094,7 @@
       type: 1,
       title: '快捷键',
       area: ['320px', 'auto'],
-      content: '<div style="padding:16px;line-height:2;"><strong>常用快捷键：</strong><br>1 - 快讯<br>2 - 竞价数据<br>3 - 异动监控<br>4 - 实时监控<br>5 - 涨停分析<br>t - 定位工作流程<br>? - 显示此帮助<br><br><em>Ctrl+Shift+D - 切换深色模式</em></div>'
+      content: '<div style="padding:16px;line-height:2;"><strong>常用快捷键：</strong><br>1 - 快讯<br>2 - 竞价数据<br>3 - 异动监控<br>4 - 实时监控<br>5 - 涨停分析<br>? - 显示此帮助<br><br><em>Ctrl+Shift+D - 切换深色模式</em></div>'
     })
   }
 
@@ -2099,27 +2118,15 @@
     }
   })
 
-  // ========== 顶栏「工作流程」定位 ==========
-  $('#gotoWorkflow').on('click', function (e) {
-    e.stopPropagation()
-    var panel = document.getElementById('workflowPanel')
-    if (!panel) return
-    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    panel.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
-    document.querySelectorAll('.timeline-slot.active').forEach(function (s) {
-      s.classList.remove('active')
-    })
-    var first = panel.querySelector('.timeline-row:last-child .timeline-slot[data-links]')
-    if (first) first.classList.add('active')
-  })
-
   $(document).on('click', function () {
     setMonitorOpen(false)
+    setSupportOpen(false)
   })
 
   $(document).on('keydown', function (event) {
     if (event.key === 'Escape') {
       setMonitorOpen(false)
+      setSupportOpen(false)
     }
   })
 
@@ -2159,6 +2166,64 @@
   monitorMenu.on('click', function (event) {
     event.stopPropagation()
     setMonitorOpen(false)
+  })
+
+  // 其他支持下拉：模型请求记录
+  var supportDropdown = $('#supportDropdown')
+  var supportTrigger = $('#supportTrigger')
+  var supportMenu = $('#supportMenu')
+  var supportTimer
+
+  function setSupportOpen(open) {
+    supportDropdown.toggleClass('open', open)
+    supportTrigger.text(open ? '其他支持 ▴' : '其他支持 ▾')
+  }
+
+  function queueSupportClose(delay) {
+    clearTimeout(supportTimer)
+    supportTimer = setTimeout(function () {
+      setSupportOpen(false)
+    }, delay || 120)
+  }
+
+  supportTrigger.on('click', function (event) {
+    event.preventDefault()
+    event.stopPropagation()
+    clearTimeout(supportTimer)
+    setSupportOpen(!supportDropdown.hasClass('open'))
+  })
+
+  supportDropdown.on('mouseenter', function () {
+    clearTimeout(supportTimer)
+    setSupportOpen(true)
+  })
+
+  supportDropdown.on('mouseleave', function () {
+    queueSupportClose(180)
+  })
+
+  supportMenu.on('click', function (event) {
+    event.stopPropagation()
+    setSupportOpen(false)
+  })
+
+  $('#llmLogEntry').on('click', function () {
+    setSupportOpen(false)
+    layer.open({
+      id: 'llmLogT',
+      type: 2,
+      title: '模型请求记录',
+      skin: 'corefactor-draggable-layer',
+      move: '.layui-layer-title',
+      moveType: 1,
+      moveOut: true,
+      maxmin: true,
+      area: ['1080px', '86%'],
+      offset: 'rb',
+      shade: 0,
+      fixed: false,
+      content: '/llmlog.html' + (document.documentElement.getAttribute('data-theme') === 'dark' ? '?theme=dark' : '')
+    })
   })
 
   let progressModeButtons = $('.progress-mode-button')
@@ -3774,7 +3839,6 @@
     'Ctrl+Shift+D 切换深色主题',
     '点击时间轴节点，查看该阶段适合打开的工具',
     '数字键 1-5 快速打开常用入口',
-    '按 t 定位工作流程',
     '支线节点工具支持点击展开、悬停预览',
     '今日进度「无」视图内置便签滚动',
     '走势详情支持名称首字母选标的、5 日分时连续查看'
@@ -3941,6 +4005,9 @@
   let catTaskTab = 'detail'
   let catPollTimer = null
   let catPollId = ''
+  const CAT_POLL_MS = 1500
+  let catElapsedTimer = null
+  let catElapsedTick = null
 
   // 钉钉图片消息正文形如 [图片消息](mediaId=xxx)，mediaId 不是可访问链接，
   // 直接显示一长串难以辨认，统一收敛成 [图片] 标签。
@@ -4003,12 +4070,84 @@
     const t = catFriendly(e.title || e.content || '(无标题)')
     // 单来源页签下来源标签冗余，省略
     const badge = catSource === 'both' ? '<span class="cat-src">' + catEsc(e.source || '?') + '</span>' : ''
-    const toggle = e.content ? '<span class="cat-toggle" data-toggle="' + i + '">展开原文 ▾</span>' : ''
-    const preview = e.content ? '<div class="cat-preview" data-preview="' + i + '" hidden>' + catEsc(catFriendly(e.content)) + '</div>' : ''
     return '<div class="cat-event" data-idx="' + i + '">' +
       '<div class="t">' + badge + catEsc(t) + '</div>' +
-      '<div class="m">' + catEsc(e.time || '') + toggle + '</div>' +
-      preview + '</div>'
+      '<div class="m">' + catEsc(e.time || '') + '</div></div>'
+  }
+  // 分析结果宿主：消息模块下方的独立容器，进度/思考/结果都渲染到这里
+  function catAnalysisHost () {
+    const detail = document.getElementById('catDetail')
+    let host = detail && detail.querySelector('#catAnalysis')
+    if (!host) {
+      host = document.createElement('div')
+      host.className = 'cat-analysis'
+      host.id = 'catAnalysis'
+      detail.appendChild(host)
+    }
+    return host
+  }
+  // 渲染消息模块（保留原有换行与格式），并预留下方分析区
+  function catRenderMessage (e, withAnalyze) {
+    const detail = document.getElementById('catDetail')
+    detail.innerHTML = ''
+    if (e) {
+      const title = e.title || e.content || '(无标题)'
+      const meta = [e.source, e.sender, e.time].filter(Boolean).map(catEsc).join(' · ')
+      const body = String(e.content || e.title || '').trim()
+      const message = document.createElement('div')
+      message.className = 'cat-message'
+      message.innerHTML =
+        '<div class="cat-message-head">' +
+          '<span class="cat-message-title">' + catEsc(catFriendly(title)) + '</span>' +
+        '</div>' +
+        (meta ? '<div class="cat-message-meta">' + meta + '</div>' : '') +
+        '<div class="cat-message-body">' + catEsc(catFriendly(body)) + '</div>'
+      if (withAnalyze) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'cat-msg-btn'
+        btn.setAttribute('data-cat-analyze', '')
+        btn.textContent = 'AI 分析'
+        btn.addEventListener('click', function () {
+          if (catCurrentIdx >= 0) analyzeCatEvent(catCurrentIdx)
+        })
+        message.querySelector('.cat-message-head').appendChild(btn)
+      }
+      detail.appendChild(message)
+    }
+    const analysis = document.createElement('div')
+    analysis.className = 'cat-analysis'
+    analysis.id = 'catAnalysis'
+    detail.appendChild(analysis)
+    return analysis
+  }
+  // 点击事件源：右侧展示完整消息；已分析过则直接展示缓存结果，否则交给「AI 分析」按钮
+  function catPreviewEvent (idx) {
+    const e = catEvents[idx]
+    if (!e) return
+    catCancelAnalysis()
+    catCurrent = e
+    catCurrentIdx = idx
+    catResult = null
+    document.querySelectorAll('.cat-event').forEach(function (el) {
+      el.classList.toggle('is-active', Number(el.getAttribute('data-idx')) === idx)
+    })
+    catShowView('detail')
+    catRenderMessage(e, true)
+    document.getElementById('catPush').disabled = true
+    document.getElementById('catReanalyze').disabled = true
+    // 查只读缓存：命中就直接渲染分析结果，不启动新的多阶推理
+    const seq = catAnalyzeSeq
+    catApi('/api/analyze/cache', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event: e })
+    }).then(function (d) {
+      if (seq !== catAnalyzeSeq || !d.cached || !d.result) return
+      catResult = d.result
+      renderCatDetail(d.result)
+      const btn = document.querySelector('[data-cat-analyze]')
+      if (btn) btn.textContent = '重新分析'
+    }).catch(function () { /* 查询失败保持未分析态，不影响消息展示 */ })
   }
   function loadCatEvents (reset) {
     if (catLoading) return
@@ -4095,23 +4234,72 @@
   }
 
   function renderCatDetail (d) {
-    const detail = document.getElementById('catDetail')
+    const detail = catAnalysisHost()
     const legendMap = {}
     ;(d.sourceLegend || []).forEach(function (s) { legendMap[s.ref] = s.label })
-    const layers = (d.layers || []).map(function (l) {
-      let items
-      if (Number(l.level) === 3) {
-        const bs = (l.boards || []).map(function (b) { return '<li>' + catEsc(b) + '</li>' }).join('')
-        const cs = (l.criteria || []).join('；')
-        items = '<ul>' + bs + '</ul>' + (cs ? '<div class="cat-falsifier">载体标准：' + catEsc(cs) + '</div>' : '')
-      } else {
-        items = '<ul>' + (l.targets || []).map(function (t) {
-          return '<li>' + catEsc(t.board) + '（' + catEsc(t.direction) + '）：' + catEsc(t.logic) +
-            (t.onlineSignal ? '<div class="cat-online">网络呼应：' + withRefs(t.onlineSignal, legendMap) + '</div>' : '') + '</li>'
-        }).join('') + '</ul>'
-      }
-      return '<div class="cat-layer"><h4>' + catEsc(l.level) + '. ' + catEsc(l.name) + '</h4>' + items + '</div>'
-    }).join('')
+    const isNew = !!(d.theme || d.logicLayer || d.investmentOrder || (d.coreTargets || []).length)
+    var framework = ''
+    if (isNew) {
+      const logic = d.logicLayer || {}
+      const order = d.investmentOrder || {}
+      const dynamic = d.dynamicAssessment || {}
+      const risks = Array.isArray(dynamic.risks) ? dynamic.risks : (dynamic.risks ? [String(dynamic.risks)] : [])
+      const targets = (d.coreTargets || []).map(function (t) {
+        const head = catStockLink(t.code, t.name) + (t.code ? '（' + catEsc(t.code) + '）' : '') +
+          (t.title ? '：' + catEsc(t.title) : '')
+        const logicList = (t.coreLogic || []).length
+          ? '<ul>' + t.coreLogic.map(function (x) { return '<li>' + withRefs(x, legendMap) + '</li>' }).join('') + '</ul>'
+          : ''
+        const business = t.mainBusiness ? '<div class="cat-online">主营业务：' + withRefs(t.mainBusiness, legendMap) + '</div>' : ''
+        const link = t.eventLinkage || {}
+        const linkage = link.relation
+          ? '<div class="cat-online"><b>事件关联与消息催化</b>（' + catEsc(link.relationType || '未分类') + ' · ' + catEsc(link.strength || '弱') + '）' +
+            '<div>核心关联：' + withRefs(link.relation, legendMap) + '</div>' +
+            (link.catalyst ? '<div>消息催化：' + withRefs(link.catalyst, legendMap) + '</div>' : '') +
+            (link.evidence ? '<div style="opacity:.75;">关联依据：' + withRefs(link.evidence, legendMap) + '</div>' : '') + '</div>'
+          : ''
+        const profile = t.profile ? '<div class="cat-online" style="opacity:.75;">东财F10：' + catEsc(t.profile.slice(0, 200)) + '</div>' : ''
+        return '<div class="cat-layer"><h4>' + head + '</h4>' + logicList + business + linkage + profile + '</div>'
+      }).join('')
+      framework =
+        '<div class="cat-layer"><h4>结论</h4><p style="margin:0;line-height:1.7;">' + withRefs(d.conclusion || '未给出', legendMap) + '</p></div>' +
+        '<div class="cat-layer"><h4>逻辑层面</h4>' +
+          '<p style="margin:0 0 6px;line-height:1.7;">' + withRefs(logic.narrative || '未给出', legendMap) + '</p>' +
+          (logic.capital ? '<p style="margin:0;line-height:1.7;"><b>资金层面：</b>' + withRefs(logic.capital, legendMap) + '</p>' : '') +
+        '</div>' +
+        '<div class="cat-layer"><h4>逻辑本质</h4><p style="margin:0;line-height:1.7;">' + withRefs(d.logicEssence || '未给出', legendMap) + '</p></div>' +
+        '<div class="cat-layer"><h4>投资顺序</h4><ul>' +
+          '<li><b>需求本质：</b>' + withRefs(order.demand || '未给出', legendMap) + '</li>' +
+          '<li><b>传导顺序：</b>' + withRefs(order.transmission || '未给出', legendMap) + '</li>' +
+          '<li><b>选股思路：</b>' + withRefs(order.selection || '未给出', legendMap) + '</li>' +
+        '</ul></div>' +
+        '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">核心标的</h4>' +
+        (targets || '<div class="cat-empty">暂无核心标的</div>') +
+        '<div class="cat-layer"><h4>动态评估</h4><ul>' +
+          '<li><b>阶段：</b>' + catEsc(dynamic.stage || '未给出') + '</li>' +
+          (dynamic.verification ? '<li><b>验证：</b>' + withRefs(dynamic.verification, legendMap) + '</li>' : '') +
+          ((risks || []).length ? '<li><b>风险：</b>' + catEsc(risks.join('；')) + '</li>' : '') +
+          (dynamic.verdict ? '<li><b>综合：</b>' + withRefs(dynamic.verdict, legendMap) + '</li>' : '') +
+        '</ul></div>'
+    } else {
+      // 旧缓存兼容：仅 layers 的推演链
+      const layers = (d.layers || []).map(function (l) {
+        let items
+        if (Number(l.level) === 3) {
+          const bs = (l.boards || []).map(function (b) { return '<li>' + catEsc(b) + '</li>' }).join('')
+          const cs = (l.criteria || []).join('；')
+          items = '<ul>' + bs + '</ul>' + (cs ? '<div class="cat-falsifier">载体标准：' + catEsc(cs) + '</div>' : '')
+        } else {
+          items = '<ul>' + (l.targets || []).map(function (t) {
+            return '<li>' + catEsc(t.board) + '（' + catEsc(t.direction) + '）：' + catEsc(t.logic) +
+              (t.onlineSignal ? '<div class="cat-online">网络呼应：' + withRefs(t.onlineSignal, legendMap) + '</div>' : '') + '</li>'
+          }).join('') + '</ul>'
+        }
+        return '<div class="cat-layer"><h4>' + catEsc(l.level) + '. ' + catEsc(l.name) + '</h4>' + items + '</div>'
+      }).join('')
+      framework = layers +
+        '<div class="cat-falsifier">逻辑削弱条件：' + catEsc(d.falsifier || '未给出') + '</div>'
+    }
     const cands = d.candidates || []
     const clsMap = { '待发酵': 'wait', '已启动': 'start', '已兑现': 'done' }
     const table = cands.length
@@ -4141,21 +4329,6 @@
         ((s.keyPosts || []).length ? ' ｜ 话题：' + withRefs(s.keyPosts.slice(0, 5).join('、'), legendMap) : '') +
         (s.evidence ? ' ｜ 依据：' + withRefs(s.evidence, legendMap) : '') + '</div>'
       : ''
-    // 知乎舆情视角块（可选增强轮；未启用 / 失败时不占行）
-    const zp = d.zhidaPerspective || null
-    const zhidaBlock = zp && zp.enabled && !zp.error
-      ? '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">知乎舆情视角 · ' + catEsc(zp.model || 'zhida') + '</h4>' +
-        '<div class="cat-falsifier">' +
-        (zp.summary ? '结论：' + catEsc(zp.summary) : '') +
-        (zp.publicInterest ? '<br>大众关注：' + catEsc(zp.publicInterest) : '') +
-        (zp.sentiment ? '<br>舆情倾向：' + catEsc(zp.sentiment) : '') + '</div>' +
-        ((zp.keyQuestions || []).length
-          ? '<ul>' + zp.keyQuestions.map(function (q) { return '<li>可能的问题：' + catEsc(q) + '</li>' }).join('') + '</ul>'
-          : '') +
-        ((zp.riskFlags || []).length
-          ? '<div class="cat-falsifier">舆情风险：' + zp.riskFlags.map(catEsc).join('；') + '</div>'
-          : '')
-      : ''
     // 来源角标图例（与响应 sourceLegend 对应；无角标不占行）
     const legendArr = d.sourceLegend || []
     const legendBlock = legendArr.length
@@ -4165,14 +4338,12 @@
       : ''
     const conf = typeof d.confidence === 'number' ? (d.confidence * 100).toFixed(0) + '%' : 'n/a'
     detail.innerHTML =
-      '<h4 style="margin:0 0 8px;font-size:13px;">' + catEsc((d.event && d.event.summary) || (catCurrent && catCurrent.title) || '分析结果') +
+      '<h4 style="margin:0 0 8px;font-size:13px;">' + catEsc(d.theme || (d.event && d.event.summary) || (catCurrent && catCurrent.title) || '分析结果') +
       '<span class="meta" style="font-size:11px;color:var(--muted);font-weight:normal;"> · ' + catEsc(d.type || '') + ' · 置信度 ' + conf + '</span></h4>' +
-      layers +
+      framework +
       sentimentBlock +
       stockBlock +
-      '<div class="cat-falsifier">逻辑削弱条件：' + catEsc(d.falsifier || '未给出') + '</div>' +
       '<h4 style="margin:12px 0 0;font-size:12px;color:var(--accent);">候选标的（按资金确认状态）</h4>' + table +
-      zhidaBlock +
       legendBlock +
       '<div class="cat-falsifier">模型：' + catEsc(d.model || '') +
       (d.cached ? ' · 缓存结果（' + catEsc(d.cachedAt || '') + '）' : '') + '</div>'
@@ -4181,9 +4352,63 @@
     document.getElementById('catMsg').textContent = '分析仅供参考，非买卖建议'
   }
   // ===== 异步任务队列：提交、轮询、任务列表 =====
+  // 服务端时间戳为北京时间字符串（无时区标记），减 8 小时换算成 UTC 才能与 Date.now() 相减
+  function catTimeMs (s) {
+    if (!s) return 0
+    const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(s))
+    if (!m) return 0
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 8, +m[5], +m[6])
+  }
+  function catDurationText (ms) {
+    if (!isFinite(ms) || ms < 0) ms = 0
+    const total = Math.floor(ms / 1000)
+    const pad = function (n) { return String(n).padStart(2, '0') }
+    const h = Math.floor(total / 3600)
+    return (h ? pad(h) + ':' : '') + pad(Math.floor((total % 3600) / 60)) + ':' + pad(total % 60)
+  }
+  function catStopElapsed () {
+    if (catElapsedTimer) { clearInterval(catElapsedTimer); catElapsedTimer = null }
+    catElapsedTick = null
+  }
+  // 分析详情顶部显示已运行时长：运行中/排队中每秒刷新，结束后固定为总耗时
+  function catShowElapsed (task) {
+    if (!task) return
+    const start = catTimeMs(task.startedAt || task.createdAt)
+    if (!start) { catStopElapsed(); return }
+    const detail = catAnalysisHost()
+    if (!detail) return
+    let bar = detail.querySelector('[data-cat-elapsed]')
+    if (!bar || bar.parentNode !== detail) {
+      bar = document.createElement('div')
+      bar.className = 'cat-elapsed'
+      bar.setAttribute('data-cat-elapsed', '')
+      detail.insertBefore(bar, detail.firstChild)
+    }
+    const pending = task.status === 'queued' || task.status === 'running'
+    const end = pending ? 0 : (catTimeMs(task.finishedAt) || catTimeMs(task.updatedAt))
+    catElapsedTick = { bar: bar, start: start, end: end, pending: pending, status: task.status }
+    const render = function () {
+      const tick = catElapsedTick
+      if (!tick || tick.bar !== bar) return
+      const prefix = tick.pending ? (tick.status === 'queued' ? '已等待 ' : '已运行 ') : '总耗时 '
+      bar.textContent = prefix + catDurationText((tick.end || Date.now()) - tick.start)
+    }
+    render()
+    if (pending && !catElapsedTimer) {
+      catElapsedTimer = setInterval(function () {
+        const tick = catElapsedTick
+        const live = document.getElementById('catAnalysis')
+        if (!tick || !tick.pending || !live || !live.contains(tick.bar)) { catStopElapsed(); return }
+        tick.bar.textContent = (tick.status === 'queued' ? '已等待 ' : '已运行 ') + catDurationText(Date.now() - tick.start)
+      }, 1000)
+    } else if (!pending) {
+      catStopElapsed()
+    }
+  }
   function catStopPoll () {
     if (catPollTimer) { clearInterval(catPollTimer); catPollTimer = null }
     catPollId = ''
+    catStopElapsed()
   }
   function catShowView (view) {
     catTaskTab = view
@@ -4221,54 +4446,185 @@
       box.innerHTML = '<div class="cat-empty">任务列表加载失败：' + catEsc(err.message) + '</div>'
     })
   }
+  function catRequestText (failure) {
+    const request = failure && failure.request ? failure.request : {}
+    let body = request.body
+    try { body = JSON.parse(body) } catch { /* 保留原始报文 */ }
+    return JSON.stringify({ method: request.method, url: request.url, headers: request.headers, body }, null, 2)
+  }
+  function renderCatFailure (task) {
+    const detail = catAnalysisHost()
+    const failures = task && task.progress && Array.isArray(task.progress.llmFailures) ? task.progress.llmFailures : []
+    let html = '<div class="cat-progress"><div class="cat-progress-head">分析失败：' + catEsc(task.error || '未知错误') + '</div>'
+    if (failures.length) {
+      html += '<div class="cat-request-list">' + failures.map(function (failure, index) {
+        const meta = [
+          'LLM 超时请求 #' + (index + 1),
+          catStageLabel(failure.stage),
+          failure.model || '',
+          '通道 ' + (failure.channelIndex || 0) + ' / 尝试 ' + (failure.attempt || 0) + ' / 轮次 ' + (Number(failure.round || 0) + 1),
+          failure.durationMs ? Math.round(failure.durationMs / 1000) + 's' : '',
+        ].filter(Boolean).join(' · ')
+        return '<details class="cat-thinking"><summary>' + catEsc(meta) + '</summary>' +
+          '<div class="cat-thinking-body"><div class="cat-request-meta">' + catEsc(failure.request?.url || '') + '</div>' +
+          '<pre class="cat-request-payload">' + catEsc(catRequestText(failure)) + '</pre>' +
+          '<button type="button" class="cat-copy-request" data-request-index="' + index + '">复制可复现报文</button></div></details>'
+      }).join('') + '</div>'
+    } else {
+      html += '<div class="cat-empty">本次失败没有记录到 LLM 超时请求报文</div>'
+    }
+    detail.innerHTML = html + '</div>'
+    detail.querySelectorAll('.cat-copy-request').forEach(function (button) {
+      button.addEventListener('click', async function () {
+        const text = catRequestText(failures[Number(button.getAttribute('data-request-index'))])
+        try {
+          await navigator.clipboard.writeText(text)
+          button.textContent = '已复制'
+        } catch {
+          button.textContent = '复制失败，请手动选择报文'
+        }
+      })
+    })
+    document.getElementById('catMsg').textContent = '任务状态：failed' + (task.error ? ' · ' + String(task.error).slice(0, 120) : '')
+  }
   function catOpenTask (id) {
     catApi('/api/analyze/tasks/' + encodeURIComponent(id)).then(function (d) {
       const t = d.task
+      const event = t.request && t.request.event ? t.request.event : null
+      catShowView('detail')
+      // 有事件快照时先展示消息模块，结果继续渲染到下方分析区
+      catRenderMessage(event, false)
+      if (event) {
+        catCurrent = event
+        catCurrentIdx = catEvents.findIndex(function (x) {
+          return x.id === event.id || (x.title === event.title && x.content === event.content)
+        })
+        if (catCurrentIdx >= 0) {
+          document.querySelectorAll('.cat-event').forEach(function (el) {
+            el.classList.toggle('is-active', Number(el.getAttribute('data-idx')) === catCurrentIdx)
+          })
+        }
+      }
       if (t.status === 'done' && t.result) {
         catResult = t.result
-        catShowView('detail')
         renderCatDetail(t.result)
+      } else if (t.status === 'failed') {
+        renderCatFailure(t)
       } else {
+        const host = catAnalysisHost()
+        if (t.status === 'running' || t.status === 'queued') {
+          if (!renderCatProgress(t.progress, host)) {
+            host.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>' +
+              (t.status === 'queued' ? '排队中' : '后台分析中') + '…</div>'
+          }
+        } else {
+          host.innerHTML = '<div class="cat-empty">任务状态：' + catEsc(t.status) +
+            (t.error ? ' · ' + catEsc(String(t.error).slice(0, 120)) : '') + '</div>'
+        }
         document.getElementById('catMsg').textContent = '任务状态：' + t.status + (t.error ? ' · ' + String(t.error).slice(0, 120) : '')
       }
+      catShowElapsed(t)
     }).catch(function (err) {
       document.getElementById('catMsg').textContent = '读取任务失败：' + err.message
     })
   }
+  function catStageLabel (stage) {
+    return {
+      'main-analysis': '多阶推演（轮 A）',
+      'stock-disambiguation': '还原提及标的',
+    }[stage] || stage || '分析'
+  }
+  function catReasoningView (p) {
+    const segments = Array.isArray(p.reasoningSegments) ? p.reasoningSegments : []
+    const groups = new Map()
+    let failedCount = 0
+    for (const segment of segments) {
+      if (segment.status === 'failed') { failedCount++; continue }
+      const stage = String(segment.stage || 'analysis')
+      if (!groups.has(stage)) groups.set(stage, { stage, latestAttempt: '', items: [] })
+      const group = groups.get(stage)
+      const attempt = String(segment.channelIndex || 0) + ':' + String(segment.attempt || 0)
+      group.latestAttempt = attempt
+      group.items.push({ ...segment, attempt })
+    }
+    const stages = []
+    for (const group of groups.values()) {
+      const items = group.items.filter((item) => item.attempt === group.latestAttempt)
+      stages.push({ stage: group.stage, items, chars: items.reduce((sum, item) => sum + String(item.text || '').length, 0) })
+    }
+    if (!stages.length && p.thinking) {
+      const text = String(p.thinking).slice(-2000)
+      stages.push({ stage: 'legacy', items: [{ text, truncated: String(p.thinking).length > text.length }], chars: text.length })
+    }
+    return { stages, failedCount, chars: stages.reduce((sum, stage) => sum + stage.chars, 0) }
+  }
+  function catReasoningHtml (stage) {
+    return stage.items.map(function (item) {
+      const meta = [
+        item.attempt ? '第 ' + item.attempt.split(':')[1] + ' 次尝试' : '',
+        item.round != null ? '第 ' + (Number(item.round) + 1) + ' 轮' : '',
+        item.model || '',
+        item.truncated ? '原文已截断' : '',
+      ].filter(Boolean).join(' · ')
+      return '<div class="cat-thinking-segment">' +
+        (meta ? '<div class="cat-thinking-meta">' + catEsc(meta) + '</div>' : '') +
+        '<div class="cat-thinking-text">' + catEsc(item.text || '') + '</div></div>'
+    }).join('')
+  }
   function renderCatProgress (p, detail) {
     if (!p || typeof p !== 'object') return false
     const steps = Array.isArray(p.steps) ? p.steps : []
-    const thinking = String(p.thinking || '')
-    if (!steps.length && !thinking) return false
-    const prev = detail.querySelector('.cat-thinking')
-    const wasOpen = prev ? prev.open : false
-    const prevBody = prev ? prev.querySelector('.cat-thinking-body') : null
-    const atBottom = !prevBody || (prevBody.scrollHeight - prevBody.scrollTop - prevBody.clientHeight < 40)
-    const clsMap = { running: 'st-running', done: 'st-done', failed: 'st-failed', cancelled: 'st-cancelled' }
-    const textMap = { running: '进行中', done: '完成', failed: '失败', cancelled: '已取消' }
-    const html = ['<div class="cat-progress">',
-      '<div class="cat-progress-head"><span class="cat-spinner"></span>后台分析中…</div>',
-      '<ul class="cat-steps">']
-    for (const s of steps) {
-      const status = s.status || 'wait'
-      html.push('<li class="cat-step ' + (status === 'running' ? 'is-running' : status === 'done' ? 'is-done' : '') + '">' +
-        '<span class="cat-step-label">' + catEsc(s.label || s.key || '') + '</span>' +
-        '<span class="cat-task-status ' + (clsMap[status] || '') + '">' + (textMap[status] || catEsc(status)) + '</span>' +
-        (s.ms ? '<span class="cat-step-ms">' + Math.round(s.ms / 1000) + 's</span>' : '') +
-        '</li>')
+    const reasoning = catReasoningView(p)
+    if (!steps.length && !reasoning.chars) return false
+    let root = detail.querySelector('.cat-progress')
+    if (!root) {
+      detail.innerHTML = '<div class="cat-progress">' +
+        '<div class="cat-progress-head"><span class="cat-spinner"></span><span data-cat-progress-label>后台分析中…</span></div>' +
+        '<ul class="cat-steps"></ul><div class="cat-reasoning-list"></div></div>'
+      root = detail.querySelector('.cat-progress')
     }
-    html.push('</ul>')
-    if (thinking) {
-      html.push('<details class="cat-thinking"><summary>思考过程 · 已记录 ' + thinking.length + ' 字</summary>' +
-        '<div class="cat-thinking-body">' + catEsc(thinking) + '</div></details>')
+    const running = steps.find((step) => step.status === 'running')
+    const label = root.querySelector('[data-cat-progress-label]')
+    const labelText = '后台分析中…' + (running ? ' · ' + (running.label || running.key || '') : '')
+    if (label.textContent !== labelText) label.textContent = labelText
+
+    const stepsKey = JSON.stringify(steps)
+    if (root.dataset.stepsKey !== stepsKey) {
+      root.dataset.stepsKey = stepsKey
+      const clsMap = { running: 'st-running', done: 'st-done', failed: 'st-failed', cancelled: 'st-cancelled' }
+      const textMap = { running: '进行中', done: '完成', failed: '失败', cancelled: '已取消' }
+      root.querySelector('.cat-steps').innerHTML = steps.map(function (step) {
+        const status = step.status || 'wait'
+        return '<li class="cat-step ' + (status === 'running' ? 'is-running' : status === 'done' ? 'is-done' : '') + '">' +
+          '<span class="cat-step-label">' + catEsc(step.label || step.key || '') + '</span>' +
+          '<span class="cat-task-status ' + (clsMap[status] || '') + '">' + (textMap[status] || catEsc(status)) + '</span>' +
+          (step.ms ? '<span class="cat-step-ms">' + Math.round(step.ms / 1000) + 's</span>' : '') +
+          '</li>'
+      }).join('')
     }
-    html.push('</div>')
-    detail.innerHTML = html.join('')
-    const now = detail.querySelector('.cat-thinking')
-    if (now) {
-      if (wasOpen) now.open = true
-      const body = now.querySelector('.cat-thinking-body')
-      if (body && atBottom) body.scrollTop = body.scrollHeight
+
+    const list = root.querySelector('.cat-reasoning-list')
+    for (const element of Array.from(list.children)) {
+      if (!reasoning.stages.some((stage) => stage.stage === element.dataset.stage)) element.remove()
+    }
+    for (const stage of reasoning.stages) {
+      let box = Array.from(list.children).find((element) => element.dataset.stage === stage.stage)
+      if (!box) {
+        box = document.createElement('details')
+        box.className = 'cat-thinking'
+        box.dataset.stage = stage.stage
+        box.innerHTML = '<summary></summary><div class="cat-thinking-body"></div>'
+        list.appendChild(box)
+      }
+      const summary = stage.stage === 'legacy' ? '思考过程' : '思考过程 · ' + catStageLabel(stage.stage)
+      box.querySelector('summary').textContent = summary + ' · 已记录 ' + stage.chars + ' 字' +
+        (reasoning.failedCount ? ' · 已忽略 ' + reasoning.failedCount + ' 次失败尝试' : '')
+      const body = box.querySelector('.cat-thinking-body')
+      const bodyKey = JSON.stringify(stage.items)
+      if (body.dataset.contentKey !== bodyKey) {
+        body.dataset.contentKey = bodyKey
+        body.innerHTML = catReasoningHtml(stage)
+      }
     }
     return true
   }
@@ -4277,7 +4633,7 @@
     catPollId = id
     const poll = function () {
       catApi('/api/analyze/tasks/' + encodeURIComponent(id)).then(function (d) {
-        if (seq !== catAnalyzeSeq) { catStopPoll(); return }
+        if (seq !== catAnalyzeSeq) return
         const t = d.task
         if (t.status === 'done') {
           catStopPoll()
@@ -4292,7 +4648,7 @@
         } else if (t.status === 'failed') {
           catStopPoll()
           catBusy = false
-          detail.innerHTML = '<div class="cat-empty">分析失败：' + catEsc(t.error || '未知错误') + '</div>'
+          renderCatFailure(t)
           document.getElementById('catReanalyze').disabled = !catResult
         } else {
           if (!renderCatProgress(t.progress, detail)) {
@@ -4300,13 +4656,15 @@
               (t.status === 'queued' ? '排队中' : '后台分析中') + '（任务 ' + catEsc(id.slice(0, 8)) + '…）…</div>'
           }
         }
+        catShowElapsed(t)
       }).catch(function (err) {
         // 网络抖动不终止轮询，下一轮继续
         console.warn('[task] 轮询失败', err)
+      }).finally(function () {
+        if (catPollId === id && seq === catAnalyzeSeq) catPollTimer = setTimeout(poll, CAT_POLL_MS)
       })
     }
     poll()
-    catPollTimer = setInterval(poll, 800)
   }
   function analyzeCatEvent (idx, refresh) {
     // 同一事件重复点击直接忽略；切换事件以服务端 eventKey 取消旧任务为准
@@ -4322,8 +4680,12 @@
       el.classList.toggle('is-active', Number(el.getAttribute('data-idx')) === idx)
     })
     catShowView('detail')
-    const detail = document.getElementById('catDetail')
-    detail.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>任务提交中…</div>'
+    // 保留上方消息模块，只把提交/进度/结果写进下方分析区
+    if (!document.getElementById('catAnalysis')) catRenderMessage(catCurrent, false)
+    const analysis = catAnalysisHost()
+    analysis.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>任务提交中…</div>'
+    const page = document.getElementById('catDetail')
+    if (page) page.scrollTop = page.scrollHeight
     document.getElementById('catPush').disabled = true
     document.getElementById('catReanalyze').disabled = true
     catApi('/api/analyze/tasks', {
@@ -4331,13 +4693,20 @@
       body: JSON.stringify({ event: catCurrent, refresh: !!refresh })
     }).then(function (d) {
       if (seq !== catAnalyzeSeq) return
-      detail.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>任务已入队（' +
+      if (d.status === 'done' && d.result) {
+        catBusy = false
+        catResult = d.result
+        renderCatDetail(d.result)
+        return
+      }
+      analysis.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>' +
+        (d.reused ? '复用已有分析任务（' : '任务已入队（') +
         catEsc(String(d.taskId).slice(0, 8)) + '…），后台分析中…</div>'
-      catStartPoll(d.taskId, seq, detail)
+      catStartPoll(d.taskId, seq, analysis)
     }).catch(function (err) {
       if (seq !== catAnalyzeSeq) return
       catBusy = false
-      detail.innerHTML = '<div class="cat-empty">任务提交失败：' + catEsc(err.message) + '</div>'
+      analysis.innerHTML = '<div class="cat-empty">任务提交失败：' + catEsc(err.message) + '</div>'
       document.getElementById('catReanalyze').disabled = !catResult
     })
   }
@@ -4351,23 +4720,13 @@
     catShowView($(this).attr('data-view'))
   })
   $('#catalystBtn').on('click', openCatDialog)
-  $(document).on('click', '.cat-toggle', function (ev) {
-    ev.preventDefault(); ev.stopPropagation()
-    const i = $(this).attr('data-toggle')
-    const p = document.querySelector('[data-preview="' + i + '"]')
-    if (!p) return
-    const opening = p.hidden
-    p.hidden = !opening
-    $(this).text(opening ? '收起原文 ▴' : '展开原文 ▾')
-  })
   $(document).on('click', '.cat-stock-link', function (ev) {
     ev.preventDefault(); ev.stopPropagation()
     openTrendDialog('intraday', $(this).attr('data-code'))
   })
-  $(document).on('click', '.cat-event', function (ev) {
-    // 点“展开原文”或预览正文时不触发分析，只有点标题/时间才分析
-    if ($(ev.target).closest('.cat-toggle, .cat-preview').length) return
-    analyzeCatEvent(Number($(this).attr('data-idx')))
+  // 点击事件源先展示消息内容，是否启动多阶分析由消息面板的「AI 分析」按钮决定
+  $(document).on('click', '.cat-event', function () {
+    catPreviewEvent(Number($(this).attr('data-idx')))
   })
   $(document).on('click', '#catTabs .cat-tab', function () { setCatSource($(this).attr('data-source')) })
   // 关键词搜索：防抖后走后端 LIKE 查询；清空即恢复全部事件

@@ -5,14 +5,12 @@
  *   - '5 7 * * 1-5'（07:05 UTC ≈ 15:05 北京，周一至周五）：日线增量落表
  *   - '0 * * * *'（每小时）：四源热门人气股（东财/同花顺/雪球/淘股吧）落 hot_stock
  * 催化分析（analyze/index.mjs）提取标的后也复用 pullOne 异步补拉日线；
- * HTTP 读接口（db/kline/intraday/feat）保持只读。
+ * HTTP 读接口（db/intraday/feat）保持只读；kline 回退东方财富时同步落表。
  *
  * 数据口径：
  *   - 基准指数：adjust = 'idx'
  *
- * 两种模式：
- *   - env.BACKFILL === 'on'：全量灌历史（首次建库用）
- *   - 默认：增量，仅 upsert 最近 UPSERT_TAIL 根（幂等，重复无害）
+ * 增量模式：仅 upsert 最近 UPSERT_TAIL 根（幂等，重复无害）
  */
 
 import { fetchDaily, INDEXES, stockSecid, indexDbCode } from './fetch/eastmoney.js'
@@ -98,8 +96,7 @@ export async function pullSectorShareDirect(env) {
 }
 
 /**
- * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 每日日线批量落表
- * 可通过 controller.cron === 'BACKFILL' 或 env.BACKFILL === 'on' 切换全量模式
+ * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 每日日线批量落表（增量）
  */
 export async function scheduled(controller, env, ctx) {
   const cron = controller && controller.cron
@@ -108,8 +105,7 @@ export async function scheduled(controller, env, ctx) {
 
   const started = Date.now()
   const indexes = listOf(env.INDEX_CODES)
-  const backfill = env.BACKFILL === 'on' || (controller && controller.cron === 'BACKFILL')
-  const tail = backfill ? 0 : Math.max(60, Number(env.UPSERT_TAIL) || 120)
+  const tail = Math.max(60, Number(env.UPSERT_TAIL) || 120)
 
   if (!indexes.length) {
     console.log('[cron] 未配置 INDEX_CODES，跳过')
@@ -126,14 +122,10 @@ export async function scheduled(controller, env, ctx) {
   }
 
   const ok = results.filter((r) => r.ok).length
-  console.log('[cron] 完成', mode(backfill), '成功', ok + '/' + results.length, '耗时', (Date.now() - started) + 'ms')
+  console.log('[cron] 完成 增量 成功', ok + '/' + results.length, '耗时', (Date.now() - started) + 'ms')
 }
 
-function mode(backfill) {
-  return backfill ? '全量' : '增量'
-}
-
-/** 供本地 test-scheduled 与诊断复用的导出（不暴露 HTTP） */
+/** 供本地脚本与诊断复用的全量灌历史导出（不暴露 HTTP） */
 export async function runBackfill(env) {
   const indexes = listOf(env.INDEX_CODES)
   const results = []

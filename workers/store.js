@@ -1,8 +1,8 @@
 /**
  * 日线落表模块（Cloudflare Workers）
  *
- * 写入只发生在后台任务（Cron 处理器，或读接口通过 ctx.waitUntil 调度的 backfill.js 补全）；
- * HTTP 响应本身只用表内已有数据，不阻塞等待写库。
+ * 写入发生在 Cron、后台补全，以及 kline 接口回退东方财富后的落库；
+ * 常规读接口只读表内已有数据。
  * 表结构：主键 (code, adjust, trade_date)。
  *
  * 口径约定（本系统）：

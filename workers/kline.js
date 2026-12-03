@@ -4,7 +4,7 @@
  *   GET /api/kline/:code?days=120&adjust=raw
  *
  * 与 workers/db.js 的关系：db.js 是通用表浏览器，这里针对日线场景做窄口查询，
- * 只读 daily_bar，只认 6 位代码 + raw/hfq 两种口径。
+ * 只读 daily_bar，未同步或数据库不可用时回退东方财富；只认 6 位代码 + raw/hfq 两种口径。
  *
  * 连接方式：
  *   - 生产：展开 env.HYPERDRIVE 绑定对象直接作为连接参数
@@ -12,6 +12,8 @@
  */
 
 import { createConnection } from 'mysql2/promise'
+import { fetchDaily, stockSecid } from './fetch/eastmoney.js'
+import { upsertDailyBars } from './store.js'
 
 const CODE = /^\d{6}$/
 const ADJUSTS = new Set(['raw', 'hfq'])
@@ -76,49 +78,6 @@ export function connectionOptions(env) {
   }
 }
 
-/** MySQL 未同步的代码回退到东方财富日线（fqt=0 与 daily_bar 的 raw 口径一致） */
-async function fetchEastmoneyDaily (code, days) {
-  const secid = /^6\d{5}$/.test(code) ? '1.' + code : '0.' + code
-  const target =
-    'https://push2his.eastmoney.com/api/qt/stock/kline/get' +
-    '?secid=' + encodeURIComponent(secid) +
-    '&fields1=f1,f2,f3,f4,f5,f6' +
-    '&fields2=f51,f52,f53,f54,f55,f56,f57' +
-    '&klt=101&fqt=0&lmt=' + Math.min(days, 300) + '&end=20500101'
-
-  let res
-  try {
-    res = await fetch(target, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-        Referer: 'https://quote.eastmoney.com/',
-      },
-      cf: { cacheTtl: 60, cacheEverything: true },
-    })
-    if (!res.ok) { console.log('[kline-fallback] 上游', res.status); return null }
-    const body = await res.text()
-    console.log('[kline-fallback] body:', body.slice(0, 150))
-    const payload = JSON.parse(body)
-    const rows = (payload && payload.data && payload.data.klines) || []
-    console.log('[kline-fallback] rc', payload.rc, 'rows', rows.length)
-    const bars = rows.map(function (row) {
-      const cols = String(row).split(',')
-      return {
-        date: cols[0],
-        open: Number(cols[1]),
-        high: Number(cols[3]),
-        low: Number(cols[4]),
-        close: Number(cols[2]),
-        volume: Number(cols[5]),
-        amount: Number(cols[6]),
-      }
-    }).filter(function (b) { return b.close > 0 })
-    return bars.length ? bars : null
-  } catch {
-    return null
-  }
-}
-
 function intParam(value, fallback, min, max) {
   if (value === null || value === undefined || value === '') return fallback
   const n = Number(value)
@@ -141,76 +100,12 @@ export async function handleKlineRequest(request, env, url) {
   const adjust = url.searchParams.get('adjust') || 'raw'
   if (!ADJUSTS.has(adjust)) return json({ ok: false, error: 'adjust 仅支持 raw 或 hfq' }, 400)
 
-  const opts = connectionOptions(env)
-  if (!opts) {
-    return json({ ok: false, error: '未配置数据库连接（HYPERDRIVE 或 DB_* / MYSQL_*）' }, 503)
-  }
-
-  let conn
-  try {
-    conn = await createConnection(opts)
-  } catch (err) {
-    return json({ ok: false, error: `连接失败：${err.code || err.message}` }, 502)
-  }
-
-  try {
-    const [rows] = await conn.query(
-      `SELECT trade_date, open, high, low, close, volume, amount
-         FROM daily_bar
-        WHERE code = ? AND adjust = ? AND close > 0
-        ORDER BY trade_date DESC
-        LIMIT ?`,
-      [code, adjust, days],
-    )
-
-    if (!rows.length) {
-      // MySQL 未同步该代码时，回退到东方财富日线接口，保证任意代码可用
-      const fallback = await fetchEastmoneyDaily(code, days)
-      if (fallback) {
-        // 回退路径也要给 latest，前端弹窗的日线 tab 会读它
-        const lastBar = fallback[fallback.length - 1]
-        const prevBar = fallback.length > 1 ? fallback[fallback.length - 2] : null
-        const changePct = prevBar
-          ? Number((((lastBar.close - prevBar.close) / prevBar.close) * 100).toFixed(2))
-          : null
-        return json(
-          {
-            ok: true,
-            code,
-            adjust,
-            count: fallback.length,
-            range: { from: fallback[0].date, to: lastBar.date },
-            latest: { date: lastBar.date, close: lastBar.close, changePct, volume: lastBar.volume },
-            source: 'eastmoney',
-            bars: fallback,
-          },
-          200,
-          'public, max-age=60, s-maxage=120',
-        )
-      }
-      return json({ ok: false, error: `未找到 ${code} 的 ${adjust} 日线数据` }, 404)
-    }
-
-    const bars = rows
-      .slice()
-      .reverse()
-      .map((r) => {
-        const date = String(r.trade_date).slice(0, 10)
-        return {
-          date,
-          open: Number(r.open),
-          high: Number(r.high),
-          low: Number(r.low),
-          close: Number(r.close),
-          volume: Number(r.volume),
-          amount: Number(r.amount),
-        }
-      })
-
+  function success(bars, source) {
     const last = bars[bars.length - 1]
     const prev = bars.length > 1 ? bars[bars.length - 2] : null
-    const change = prev ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(2)) : null
-
+    const changePct = prev
+      ? Number((((last.close - prev.close) / prev.close) * 100).toFixed(2))
+      : null
     return json(
       {
         ok: true,
@@ -218,15 +113,61 @@ export async function handleKlineRequest(request, env, url) {
         adjust,
         count: bars.length,
         range: { from: bars[0].date, to: last.date },
-        latest: { date: last.date, close: last.close, changePct: change, volume: last.volume },
+        latest: { date: last.date, close: last.close, changePct, volume: last.volume },
+        source,
         bars,
       },
       200,
       'public, max-age=60, s-maxage=120',
     )
-  } catch (err) {
-    return json({ ok: false, error: `查询失败：${err.code || err.message}` }, 500)
-  } finally {
-    try { await conn.end() } catch { /* 忽略关闭异常 */ }
   }
+
+  let bars = []
+  const opts = connectionOptions(env)
+  if (opts) {
+    let conn
+    const { uri, ...dbOpts } = opts
+    try {
+      conn = uri ? await createConnection(uri, dbOpts) : await createConnection(dbOpts)
+      const [rows] = await conn.query(
+        `SELECT trade_date, open, high, low, close, volume, amount
+           FROM daily_bar
+          WHERE code = ? AND adjust = ? AND close > 0
+          ORDER BY trade_date DESC
+          LIMIT ?`,
+        [code, adjust, days],
+      )
+      bars = rows.slice().reverse().map((r) => ({
+        date: String(r.trade_date).slice(0, 10),
+        open: Number(r.open),
+        high: Number(r.high),
+        low: Number(r.low),
+        close: Number(r.close),
+        volume: Number(r.volume),
+        amount: Number(r.amount),
+      }))
+    } catch (err) {
+      console.log('[kline] MySQL 读取失败，回退东方财富', err.code || err.message)
+    } finally {
+      if (conn) { try { await conn.end() } catch { /* 忽略关闭异常 */ } }
+    }
+  }
+
+  if (bars.length) return success(bars, 'mysql')
+
+  const fallback = await fetchDaily(stockSecid(code), {
+    limit: days,
+    fqt: adjust === 'hfq' ? 2 : 0,
+    attempts: 3,
+    timeout: 6000,
+  })
+  if (!fallback) {
+    return json({ ok: false, error: `暂未获取到 ${code} 的 ${adjust} 日线数据，请稍后重试` }, 502)
+  }
+  try {
+    await upsertDailyBars(env, code, adjust, fallback.bars)
+  } catch (err) {
+    console.log('[kline] 东方财富日线写库失败', code, adjust, err.code || err.message)
+  }
+  return success(fallback.bars, 'eastmoney')
 }

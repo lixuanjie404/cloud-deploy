@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "eval:analysis": "node scripts/evaluate-analysis.mjs",
     "//deploy": "部署单 Worker（前端资源 + API + Cron）到 Cloudflare",
     "config:check": "node scripts/config-doctor.mjs",
     "vars:push": "node scripts/push-vars.mjs",
@@ -34,6 +36,7 @@
     "@types/node": "22.13.0",
     "@types/service-worker-mock": "^2.0.4",
     "helmet": "^8.1.0",
-    "wrangler": "^4.20.5"
+    "undici": "^7.30.2",
+    "wrangler": "^4.170.0"
   }
 }

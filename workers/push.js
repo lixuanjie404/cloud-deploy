@@ -37,7 +37,7 @@ function cardToMarkdown(card, keyword) {
   const out = []
   for (const line of lines) {
     if (line.startsWith('【')) out.push('### ' + line.replace(/^【|】$/g, ''))
-    else if (line.startsWith('推演链：') || line.startsWith('候选标的')) out.push('\n**' + line + '**\n')
+    else if (/^(推演链|逻辑层面|投资顺序|核心标的|动态评估|候选标的)/.test(line)) out.push('\n**' + line + '**\n')
     else if (line.startsWith('  ')) out.push('- ' + line.trim().replace(/^- /, ''))
     else if (line.startsWith('>')) out.push('\n> ' + line.replace(/^> /, ''))
     else if (line.trim()) out.push(line)

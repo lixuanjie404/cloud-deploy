@@ -26,7 +26,7 @@ async function mapLimit(items, limit, fn) {
 const baseName = (s) => String(s || '').replace(/-[WUC]$/, '')
 
 /** 多候选时让 LLM 结合原文做选择题（候选附东财 F10 真实主营简介）；失败返回空 Map */
-async function disambiguate(pending, event, env) {
+async function disambiguate(pending, event, env, onEvent, options = {}) {
   const text = String((event && (event.content || event.title)) || '')
   const allCands = [...new Map(pending.flatMap((r) => r._cands).map((c) => [c.code, c])).values()]
   const profiles = await mapLimit(allCands, 6, async (c) => ({ code: c.code, profile: await fetchCompanyProfile(c.code) }))
@@ -57,7 +57,7 @@ async function disambiguate(pending, event, env) {
   }
   const dEnv = { ...env, LLM_PROVIDERS: JSON.stringify(providers) }
   try {
-    const { parsed } = await chatJson(messages, dEnv, (p) => Array.isArray(p.picks))
+    const { parsed } = await chatJson(messages, dEnv, (p) => Array.isArray(p.picks), onEvent, { stage: 'stock-disambiguation' }, options)
     console.log('[resolve] 消歧', items.map((x) => x.raw).join(','), '→', parsed.picks.map((p) => p.name || '(空)').join(','))
     const map = new Map()
     for (const p of parsed.picks) {
@@ -71,8 +71,7 @@ async function disambiguate(pending, event, env) {
   }
 }
 
-export async function resolveMentionedStocks(entries, event, env) {
-  const seenRaw = new Set()
+export async function resolveMentionedStocks(entries, event, env, onEvent, options = {}) {  const seenRaw = new Set()
   const clues = []
   for (const e of entries || []) {
     const raw = String((e && (e.raw || e.name)) || '').trim()
@@ -104,7 +103,7 @@ export async function resolveMentionedStocks(entries, event, env) {
   // 3) 多候选批量消歧
   const pending = resolved.filter((r) => r._state === 'ambiguous')
   if (pending.length) {
-    const picks = await disambiguate(pending, event, env)
+    const picks = await disambiguate(pending, event, env, onEvent, options)
     for (const r of pending) {
       const pick = picks.get(r.name)
       const hit = pick && r._cands.find((c) => c.name === pick)
@@ -127,4 +126,65 @@ export async function resolveMentionedStocks(entries, event, env) {
     out.push({ name: r.name, code: r.code || '', context: r.context })
   }
   return out.slice(0, 40)
+}
+
+function coreLogicList(value) {
+  const arr = Array.isArray(value) ? value : [value]
+  return arr.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 4)
+}
+
+const LINK_TYPES = new Set(['直接提及', '直接业务关联', '产业链传导', '情绪联想', '无可靠关联'])
+function eventLinkage(value) {
+  const link = value && typeof value === 'object' ? value : {}
+  return {
+    relationType: LINK_TYPES.has(link.relationType) ? link.relationType : '无可靠关联',
+    relation: String(link.relation || '').slice(0, 240),
+    catalyst: String(link.catalyst || '').slice(0, 240),
+    strength: ['强', '中', '弱'].includes(link.strength) ? link.strength : '弱',
+    evidence: String(link.evidence || '未检索到公开佐证').slice(0, 300),
+  }
+}
+
+/**
+ * 核心标的的确定性核验：LLM 只给名称/逻辑/主营，代码一律由东财 suggest 重新确认。
+ * 同时拉取东财 F10 主营简介作为「主营业务说明」的权威补充。
+ * @param {Array} targets LLM coreTargets
+ * @returns {Promise<Array<{name,code,title,board,coreLogic,mainBusiness,profile,eventLinkage}>>}
+ */
+export async function resolveCoreTargets(targets) {
+  const list = (Array.isArray(targets) ? targets : []).slice(0, 5)
+  const resolved = await mapLimit(list, 5, async (t) => {
+    if (!t || typeof t !== 'object') return null
+    const rawName = String(t.name || '').trim()
+    if (!rawName) return null
+    let name = rawName
+    let code = ''
+    const hits = await suggestStocks(rawName)
+    const exact = hits && (hits.find((h) => h.name === rawName) || hits.find((h) => baseName(h.name) === baseName(rawName)))
+    const only = hits && hits.length === 1 ? hits[0] : null
+    const hit = exact || only
+    if (hit) {
+      name = hit.name
+      code = hit.code
+    }
+    const profile = code ? await fetchCompanyProfile(code) : ''
+    return {
+      name,
+      code,
+      title: String(t.title || '').slice(0, 80),
+      board: String(t.board || '').slice(0, 40),
+      coreLogic: coreLogicList(t.coreLogic),
+      mainBusiness: String(t.mainBusiness || '').slice(0, 240),
+      eventLinkage: eventLinkage(t.eventLinkage),
+      profile: String(profile || '').slice(0, 400),
+    }
+  })
+  const seen = new Set()
+  return resolved.filter((item) => {
+    if (!item) return false
+    const key = item.code || item.name
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }

@@ -22,7 +22,7 @@
 	 * - 5 7 * * 1-5：07:05 UTC ≈ 15:05 北京，周一至周五批量拉日线落表；节假日靠取数返回空自动跳过。
 	 * - 30 9 * * 1-5：09:30 UTC ≈ 17:30 北京，行业板块成交额占比 TOP20 落 sector_share 表。
 	 * - 0 * * * *：每小时拉东财/同花顺/雪球/淘股吧热门人气股落 hot_stock，候选池读表。
-	 * 全量灌历史用本地 `wrangler dev --test-scheduled` 或临时设 BACKFILL=on，不常态开启。
+	 * 全量灌历史走本地脚本 / runBackfill 导出，定时常态只做增量。
 	 */
 	"triggers": {
 		"crons": ["5 7 * * 1-5", "30 9 * * 1-5", "0 * * * *"]
@@ -30,32 +30,27 @@
 	"vars": {
 		"INDEX_CODES": "000300",
 		"UPSERT_TAIL": "120",
-		"BACKFILL": "off",
 		"DB_TABLES": "",
-		"LLM_TIMEOUT": "300000",
+		"LLM_TIMEOUT": "600000",
+		// 仅未知阶段的兜底额度；主分析固定 20000、标的消歧固定 2048（见 workers/analyze/llm.mjs）
 		"LLM_MAX_TOKENS": "8192",
 		"TOOLS_MAX_ROUNDS": "2",
-		"SEARCH_PROVIDER": "none",
-		/**
-		 * 知乎直答「舆情视角」增强轮开关：on 开启（需配置 ZHIHU_ACCESS_SECRET secret），off 关闭。
-		 * 开启后在催化推演的标的分析之后增加一轮知乎深度思考（模型由 LLM_ZHIDA_ROUND_MODELS 指定），
-		 * 从大众关注 / 舆情角度做定性判断，结果落在响应的 zhidaPerspective 字段；失败或跳过不阻塞主链路。
-		 */
-		"ZHIHU_PERSPECTIVE": "on",
+		"ANALYSIS_TASK_TIMEOUT": "0",
+		// 联网搜索：zhihu 复用 SEARCH_API_KEY 或 ZHIHU_ACCESS_SECRET；未配置密钥时不向模型暴露 search_web。
+		"SEARCH_PROVIDER": "zhihu",
 		/**
 		 * LLM 通道链：逗号分隔的通道 ID，顺序即优先级；第一个失败后自动切下一个。
 		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
 		 *   moma       —— 移动云 glm-5.3（thinking 保持 enabled，需 MOVACLOUD_KEY）
-		 *   groq       —— Groq qwen/qwen3.8-27b（需 GROQ_API_KEY；Preview 可能被下线，稳定替代 openai/gpt-oss-120b）
+		 *   groq       —— Groq openai/gpt-oss-120b（需 GROQ_API_KEY；已注册 browser_search 内置联网检索）
 		 *   openrouter —— OpenRouter 免费模型 openrouter/free（需 OPENROUTER_API_KEY）
-		 *   zhida      —— 知乎直答 zhida-thinking-1p5（需 ZHIHU_ACCESS_SECRET；自定义鉴权头/精简请求体/无工具循环）
 		 * 每个通道的 url / key 变量名 / model 全部由配置提供（无模板默认值）：
 		 *   LLM_<ID>_BASE      OpenAI 兼容根地址
 		 *   LLM_<ID>_KEY_ENV   密钥变量名（线上 secret / 本地 .dev.vars），必填
 		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
-		 * 三项缺一则跳过该通道。能力特性（moma 的 thinking / zhida 的鉴权头等）由代码模板提供。
+		 * 三项缺一则跳过该通道。能力特性（如 moma 的 thinking）由代码模板提供。
 		 */
-		"LLM_CHAIN": "groq,openrouter",
+		"LLM_CHAIN": "groq,moma,openrouter",
 		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
 		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
 		"LLM_GROQ_MODELS": "openai/gpt-oss-120b",
@@ -64,14 +59,7 @@
 		"LLM_MOMA_MODELS": "glm-5.3",
 		"LLM_OPENROUTER_BASE": "https://openrouter.ai/api/v1",
 		"LLM_OPENROUTER_KEY_ENV": "OPENROUTER_API_KEY",
-		"LLM_OPENROUTER_MODELS": "openrouter/free",
-		/**
-		 * 独立路径（知乎舆情轮）：配置驱动，无硬编码默认值。
-		 * 简称消歧不单独配置，固定使用 LLM_CHAIN 最后一个通道的模型。
-		 */
-		"LLM_ZHIDA_ROUND_BASE": "https://developer.zhihu.com/v1",
-		"LLM_ZHIDA_ROUND_KEY_ENV": "ZHIHU_ACCESS_SECRET",
-		"LLM_ZHIDA_ROUND_MODELS": "zhida-thinking-1p5"
+		"LLM_OPENROUTER_MODELS": "openrouter/free"
 	},
 	/**
 	 * 敏感凭证走 wrangler secret（不入库），本地开发用 .dev.vars 提供同名变量：
@@ -81,7 +69,7 @@
 	 *   XINHUA_KEY      —— 新华财经 MCP Key
 	 *   DINGTALK_WEBHOOK —— 钉钉群机器人 Webhook（access_token 地址）
 	 *   DINGTALK_SECRET  —— 钉钉加签密钥（SEC 开头；用关键词模式则设 DINGTALK_KEYWORD）
-	 *   ZHIHU_ACCESS_SECRET —— 知乎直答 Access Secret（可选；舆情视角增强轮 / 通用推演通道用）
+	 *   ZHIHU_ACCESS_SECRET —— 知乎 Access Secret（可选；联网搜索用）
 	 * 部署命令：wrangler secret put GROQ_API_KEY（其余同理）。详见 README。
 	 */
 	/**
@@ -89,7 +77,7 @@
 	 *
 	 * id 已指向已创建的 Hyperdrive 配置；源库需公网可达并支持 TLS。
 	 * 本地 wrangler dev 强制要求 localConnectionString 或环境变量
-	 * WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE，否则启动即报错。
+	 * CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE，否则启动即报错。
 	 * 不要在这里写明文连接串（本文件受版本控制）；`npm run dev` 会由
 	 * scripts/wrangler-dev.mjs 从 .dev.vars / .env 的 MYSQL_* 或 DB_* 自动拼好后
 	 * 注入进程环境。报错文案里的 "Postgres" 是通用模板，本项目用 MySQL 即可。

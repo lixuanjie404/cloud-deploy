@@ -11,6 +11,25 @@
 
 import { executeTool } from './tools.mjs'
 import { PROVIDER_TEMPLATES, parseChain, resolveKey } from './providers.mjs'
+import { safeEndpoint } from './trace.mjs'
+import { createRequestSignal, ensureTimeBudget, taskDeadlineError } from './budget.mjs'
+import { insertLlmLog } from './llmlog.mjs'
+
+/** 各阶段的输出预算（max_completion_tokens）。推理模型的思考 token 与正文共用该额度，故需留足。 */
+const STAGE_MAX_TOKENS = {
+  'main-analysis': 20000,       // 六段式框架 + 核心标的 + 情绪，思考与正文共用额度，留足余量
+  'stock-disambiguation': 2048, // 仅输出 picks 选择题，小额度即可
+}
+const DEFAULT_MAX_TOKENS = 4096
+
+function resolveMaxTokens(env, stage, explicit) {
+  const custom = Number(explicit)
+  if (Number.isFinite(custom) && custom > 0) return Math.floor(custom)
+  const fixed = STAGE_MAX_TOKENS[stage]
+  if (fixed) return fixed
+  const configured = Number(env && env.LLM_MAX_TOKENS)
+  return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : DEFAULT_MAX_TOKENS
+}
 
 function extractJson(text) {
   const s = String(text || '').trim()
@@ -40,6 +59,18 @@ function extractJson(text) {
     try { return JSON.parse(clean + '}'.repeat(depth)) } catch { return null }
   }
   return null
+}
+
+function invalidOutputError(msg) {
+  const content = String(msg.content || '')
+  const usage = msg.usage || {}
+  const details = ['finish=' + (msg.finish || 'unknown'), 'contentChars=' + content.length]
+  if (usage.completion_tokens != null) details.push('completionTokens=' + usage.completion_tokens)
+  const reasoningTokens = usage.completion_tokens_details && usage.completion_tokens_details.reasoning_tokens
+  if (reasoningTokens != null) details.push('reasoningTokens=' + reasoningTokens)
+  const err = new Error('输出不是合法 JSON schema (' + details.join(', ') + '): ' + content.slice(0, 120))
+  if (msg.finish === 'length') err.code = 'LLM_OUTPUT_TRUNCATED'
+  return err
 }
 
 /**
@@ -84,6 +115,7 @@ function fromTemplate(id, env) {
     models,
     extraBody: t.extraBody && typeof t.extraBody === 'object' ? t.extraBody : null,
     headers: t.headers && typeof t.headers === 'object' && !Array.isArray(t.headers) ? t.headers : null,
+    serverTools: Array.isArray(t.serverTools) && t.serverTools.length ? t.serverTools : null,
     minimalBody: t.minimalBody === true,
     noTools: t.noTools === true,
   }
@@ -102,6 +134,7 @@ function fromLegacyJson(raw, env) {
         : String(p.models || '').split(',').map((s) => s.trim()).filter(Boolean),
       extraBody: p.extraBody && typeof p.extraBody === 'object' ? p.extraBody : null,
       headers: p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers) ? p.headers : null,
+      serverTools: Array.isArray(p.serverTools) && p.serverTools.length ? p.serverTools : null,
       minimalBody: p.minimalBody === true,
       noTools: p.noTools === true,
     })).filter((p) => p.base && p.key && p.models.length)
@@ -132,22 +165,34 @@ export function normalizeProviders(env, browserProviders) {
 function pickChannels(env, browserProviders) {
   const channels = []
   for (const p of normalizeProviders(env, browserProviders)) {
-    for (const model of p.models) channels.push({ base: p.base, key: p.key, model, extraBody: p.extraBody, headers: p.headers, minimalBody: p.minimalBody, noTools: p.noTools })
+    for (const model of p.models) channels.push({ base: p.base, key: p.key, model, extraBody: p.extraBody, headers: p.headers, serverTools: p.serverTools, minimalBody: p.minimalBody, noTools: p.noTools })
   }
   return channels
 }
 
 /** 把 thinking 增量上抛给观测者；回调异常绝不影响主流程 */
-function emitThinking(onEvent, delta, text) {
+function emitThinking(onEvent, delta, text, meta) {
   if (typeof onEvent !== 'function') return
-  try { onEvent('thinking', { delta, text }) } catch { /* 观测失败不阻断 */ }
+  try {
+    onEvent('thinking', {
+      delta,
+      text,
+      meta: {
+        stage: meta.stage,
+        channelIndex: meta.channelIndex,
+        attempt: meta.attempt,
+        round: meta.round,
+        model: meta.model,
+      },
+    })
+  } catch { /* 观测失败不阻断 */ }
 }
 
 /**
  * 解析 OpenAI 兼容 SSE 流：逐 delta 累积 reasoning / content / tool_calls。
  * 工具调用在流式下按 index 分片返回，必须合并 function.name 与 arguments 后才能回放。
  */
-async function readChatStream(res, onEvent) {
+async function readChatStream(res, onEvent, meta) {
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -170,9 +215,10 @@ async function readChatStream(res, onEvent) {
     const choice = (chunk.choices && chunk.choices[0]) || {}
     if (choice.finish_reason) finish = choice.finish_reason
     const d = choice.delta || {}
-    if (d.reasoning_content) {
-      reasoningText += d.reasoning_content
-      emitThinking(onEvent, d.reasoning_content, reasoningText)
+    const reasoningDelta = d.reasoning_content || d.reasoning || ''
+    if (reasoningDelta) {
+      reasoningText += reasoningDelta
+      emitThinking(onEvent, reasoningDelta, reasoningText, meta)
     }
     if (d.content) contentText += d.content
     if (Array.isArray(d.tool_calls)) {
@@ -215,82 +261,194 @@ async function readChatStream(res, onEvent) {
   return result()
 }
 
-/** 单次对话补全。stream:true 采集 thinking；返回结构保持兼容，另附 reasoning 文本 */
-async function chatOnce(ch, messages, tools, env, toolChoice, onEvent) {
-  const timeout = Number(env.LLM_TIMEOUT || 120000)
-  // minimalBody 通道（如知乎直答）只保证 model/messages/stream 三字段，不带 tools/temperature/max_tokens
+/**
+ * 单次对话补全。统一非流式：每轮思考整块返回，前端按「每个请求一段」分块展示。
+ * 网关即使忽略 stream:false 仍返回 SSE 时，兼容解析（readChatStream）。
+ * 请求体（含 messages / tools / 采样参数）与响应正文、思考过程全部落库 catalyst_llm_log。
+ */
+async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}, options = {}) {
+  const configuredTimeout = Number(env.LLM_TIMEOUT || 300000)
+  const remaining = ensureTimeBudget(options.deadline)
+  const timeout = Math.min(configuredTimeout, remaining)
+  const request = createRequestSignal(timeout, options.signal)
+  const maxTokens = resolveMaxTokens(env, meta.stage, options.maxTokens)
+  // minimalBody 通道只保证 model/messages/stream 三字段，不带 tools/temperature/额度
   const body = ch.minimalBody
-    ? { model: ch.model, messages, stream: true }
-    : { model: ch.model, messages, temperature: 0.2, max_tokens: 4000, stream: true }
+    ? { model: ch.model, messages, stream: false }
+    : { model: ch.model, messages, temperature: 0.6, max_completion_tokens: maxTokens, stream: false }
   if (!ch.minimalBody && tools && tools.length) {
     body.tools = tools
     body.tool_choice = toolChoice || 'auto'
   }
-  // 通用输出预算兜底：仅对未在 extraBody 里单独指定 max_tokens 的通道生效。
-  // 通道专有预算（如 glm-5.3 的 16384）优先，thinking 才不会吃光预算导致 content 为空、输出被截断（finish=length）。
-  if (env.LLM_MAX_TOKENS && !(ch.extraBody && ch.extraBody.max_tokens)) {
-    body.max_tokens = Math.max(1024, Number(env.LLM_MAX_TOKENS) || 4000)
+  // 通道内置服务端工具（如 Groq 的 browser_search）：与函数工具并列，由服务端执行
+  if (!ch.minimalBody && tools && tools.length && Array.isArray(ch.serverTools) && ch.serverTools.length) {
+    body.tools = (body.tools || []).concat(ch.serverTools)
+    if (!body.tool_choice) body.tool_choice = 'auto'
   }
-  // extraBody 最后合并：可注入 provider 专有能力（如原生 web_search 的 tools）
+  // extraBody 最后合并：可注入 provider 专有能力（如 glm 的 thinking）
   if (ch.extraBody) Object.assign(body, ch.extraBody)
 
   const t0 = Date.now()
-  const fetchOnce = (stream) => {
+  const traceBase = {
+    ...meta,
+    endpoint: safeEndpoint(ch.base),
+    model: ch.model,
+    tools: Array.isArray(tools) ? tools.map((t) => t.function && t.function.name).filter(Boolean) : [],
+    toolChoice: tools && tools.length ? (toolChoice || 'auto') : null,
+    maxTokens: ch.minimalBody ? null : maxTokens,
+  }
+  const report = (status, extra = {}) => {
+    if (typeof onEvent !== 'function') return
+    try { onEvent('trace_llm', { ...traceBase, status, durationMs: Date.now() - t0, ...extra }) } catch { /* 观测失败不影响主流程 */ }
+  }
+  let lastRequestBody = ''
+  const logContext = options.logContext || {}
+  // 落库最多等 3s，数据库异常不得拖住分析
+  const recordLog = (status, extra = {}) => withTimeout(insertLlmLog(env, {
+    taskId: logContext.taskId,
+    eventKey: logContext.eventKey,
+    stage: meta.stage || 'analysis',
+    channelIndex: meta.channelIndex,
+    attempt: meta.attempt,
+    round: meta.round,
+    model: ch.model,
+    endpoint: traceBase.endpoint,
+    status,
+    httpStatus: extra.httpStatus,
+    finish: extra.finish,
+    durationMs: Date.now() - t0,
+    usage: extra.usage,
+    request: lastRequestBody,
+    response: extra.response,
+    reasoning: extra.reasoning,
+    error: extra.error,
+  }), 3000)
+  const fetchOnce = () => {
     const headers = { Authorization: 'Bearer ' + ch.key, 'Content-Type': 'application/json' }
-    // 通道自定义头：{timestamp} 占位符在每次请求时替换为秒级 Unix 时间戳（知乎直答鉴权要求）
+    // 通道自定义头：{timestamp} 占位符在每次请求时替换为秒级 Unix 时间戳
     if (ch.headers) {
       const sec = String(Math.floor(Date.now() / 1000))
       for (const [k, v] of Object.entries(ch.headers)) {
         headers[k] = String(v).replace(/\{timestamp\}/g, sec)
       }
     }
+    lastRequestBody = JSON.stringify(body)
     return fetch(ch.base + '/chat/completions', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ ...body, stream }),
-      signal: AbortSignal.timeout(timeout),
+      body: lastRequestBody,
+      signal: request.signal,
     })
   }
-  let res = await fetchOnce(true)
-  // 通道不认 stream（400/422）时降级非流式重试，对上层透明
-  if (!res.ok && (res.status === 400 || res.status === 422)) {
-    const detail = (await res.text()).slice(0, 120)
-    console.warn('[llm] 流式不受支持，降级非流式:', ch.base, ch.model, res.status, detail)
-    res = await fetchOnce(false)
-  }
-  console.log('[llm:call]', ch.base, ch.model, 'status=' + res.status, (Date.now() - t0) + 'ms',
-    'tools=' + ((tools && tools.length) || 0), 'toolChoice=' + (toolChoice || 'auto'))
-  if (!res.ok) {
-    const err = new Error(`${ch.base} ${ch.model} HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`)
-    err.status = res.status
-    throw err
-  }
-  const ct = res.headers.get('content-type') || ''
-  if (ct.includes('text/event-stream')) {
-    const s = await readChatStream(res, onEvent)
-    const u = s.usage || {}
-    console.log('[llm:usage]', ch.model, 'finish=' + s.finish,
-      'prompt=' + (u.prompt_tokens || 0), 'completion=' + (u.completion_tokens || 0),
-      'reasoning=' + ((u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) || '-'),
-      'thinkingChars=' + s.reasoningText.length)
-    return {
-      content: s.content, tool_calls: s.tool_calls, finish: s.finish,
-      _model: s.model || ch.model, reasoning: s.reasoningText,
+  try {
+    const res = await fetchOnce()
+    console.log('[llm:call]', ch.base, ch.model, 'status=' + res.status, (Date.now() - t0) + 'ms',
+      'tools=' + ((tools && tools.length) || 0), 'toolChoice=' + (toolChoice || 'auto'),
+      'maxTokens=' + maxTokens, 'stream=false')
+    if (!res.ok) {
+      const err = new Error(`${ch.base} ${ch.model} HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`)
+      err.status = res.status
+      throw err
     }
-  }
-  const data = await res.json()
-  const choice0 = data && data.choices && data.choices[0]
-  const message = (choice0 && choice0.message) || {}
-  const u = (data && data.usage) || {}
-  console.log('[llm:usage]', ch.model, 'finish=' + ((choice0 && choice0.finish_reason) || ''),
-    'prompt=' + (u.prompt_tokens || 0), 'completion=' + (u.completion_tokens || 0),
-    'reasoning=' + ((u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) || '-'))
-  return {
-    content: message.content || '',
-    tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
-    finish: (choice0 && choice0.finish_reason) || '',
-    _model: (data && data.model) || ch.model,
-    reasoning: '',
+    const ct = res.headers.get('content-type') || ''
+    if (ct.includes('text/event-stream')) {
+      const s = await readChatStream(res, onEvent, traceBase)
+      const u = s.usage || {}
+      console.log('[llm:usage]', ch.model, 'finish=' + s.finish,
+        'prompt=' + (u.prompt_tokens || 0), 'completion=' + (u.completion_tokens || 0),
+        'reasoning=' + ((u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) || '-'),
+        'thinkingChars=' + s.reasoningText.length)
+      report('done', {
+        httpStatus: res.status,
+        finish: s.finish,
+        contentChars: s.content.length,
+        usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
+      })
+      await recordLog('done', {
+        httpStatus: res.status,
+        finish: s.finish,
+        usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
+        response: { content: s.content, toolCalls: s.tool_calls },
+        reasoning: s.reasoningText,
+      })
+      return {
+        content: s.content, tool_calls: s.tool_calls, finish: s.finish,
+        _model: s.model || ch.model, reasoning: s.reasoningText, usage: s.usage,
+      }
+    }
+    const data = await res.json()
+    const choice0 = data && data.choices && data.choices[0]
+    const message = (choice0 && choice0.message) || {}
+    const reasoning = message.reasoning_content || message.reasoning || ''
+    const u = (data && data.usage) || {}
+    const finish = (choice0 && choice0.finish_reason) || ''
+    // 非流式下思考整块返回：一次 thinking 事件即一段，前端按请求独立分块
+    if (reasoning) emitThinking(onEvent, reasoning, reasoning, traceBase)
+    console.log('[llm:usage]', ch.model, 'finish=' + finish,
+      'prompt=' + (u.prompt_tokens || 0), 'completion=' + (u.completion_tokens || 0),
+      'reasoning=' + ((u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens) || '-'))
+    report('done', {
+      httpStatus: res.status,
+      finish,
+      contentChars: String(message.content || '').length,
+      usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
+    })
+    await recordLog('done', {
+      httpStatus: res.status,
+      finish,
+      usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
+      response: { content: message.content || '', toolCalls: message.tool_calls || [] },
+      reasoning,
+    })
+    return {
+      content: message.content || '',
+      tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
+      finish,
+      _model: (data && data.model) || ch.model,
+      reasoning,
+      usage: u,
+    }
+  } catch (err) {
+    let failure = err
+    if (request.timedOut()) {
+      failure = new Error('LLM 请求超时（' + Math.round(timeout / 1000) + 's）')
+      failure.code = 'LLM_TIMEOUT'
+    } else if (options.signal && options.signal.aborted) {
+      failure = options.signal.reason || taskDeadlineError()
+    }
+    report('error', { httpStatus: failure.status, error: String(failure.message || failure) })
+    await recordLog('error', {
+      httpStatus: failure.status,
+      error: String(failure.message || failure),
+    })
+    if (['LLM_TIMEOUT', 'TASK_DEADLINE', 'TASK_TIMEOUT'].includes(failure.code) && typeof onEvent === 'function') {
+      const replayHeaders = {}
+      for (const [name, value] of Object.entries(ch.headers || {})) {
+        replayHeaders[name] = /timestamp/i.test(name)
+          ? '<unix_seconds>'
+          : /authorization|key|token|secret/i.test(name) ? '<REDACTED>' : String(value)
+      }
+      replayHeaders.Authorization = 'Bearer <REDACTED>'
+      replayHeaders['Content-Type'] = 'application/json'
+      try {
+        onEvent('llm_failure_request', {
+          ...traceBase,
+          status: 'error',
+          code: failure.code,
+          durationMs: Date.now() - t0,
+          error: String(failure.message || failure),
+          request: {
+            method: 'POST',
+            url: ch.base + '/chat/completions',
+            headers: replayHeaders,
+            body: lastRequestBody,
+          },
+        })
+      } catch { /* 观测失败不影响主流程 */ }
+    }
+    throw failure
+  } finally {
+    request.cleanup()
   }
 }
 
@@ -298,31 +456,49 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
+/** 超时后放行，不留下悬挂定时器（用于非关键的日志落库） */
+function withTimeout(promise, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      () => { clearTimeout(timer); resolve(false) },
+    )
+  })
+}
+
 /** 通用 JSON 对话（无工具）：按 通道 → 模型 顺序降级，输出须通过 isValid 校验 */
-export async function chatJson(messages, env, isValid) {
+export async function chatJson(messages, env, isValid, onEvent, meta = {}, options = {}) {
   const channels = pickChannels(env)
   if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS）')
   const check = typeof isValid === 'function' ? isValid : () => true
   let lastErr = ''
+  let lastErrCode = ''
 
   for (let ci = 0; ci < channels.length; ci++) {
+    ensureTimeBudget(options.deadline)
     const ch = channels[ci]
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const { content, _model } = await chatOnce(ch, messages, null, env)
-        const parsed = extractJson(content)
-        if (!parsed || !check(parsed)) {
-          throw new Error('输出不是合法 JSON schema: ' + String(content).slice(0, 120))
+        const msg = await chatOnce(ch, messages, null, env, 'auto', onEvent, { ...meta, channelIndex: ci + 1, attempt: attempt + 1 }, options)
+        const parsed = extractJson(msg.content)
+        if (msg.finish === 'length' || !parsed || !check(parsed)) {
+          throw invalidOutputError(msg)
         }
-        return { parsed, model: _model }
+        return { parsed, model: msg._model }
       } catch (err) {
+        if (err.code === 'TASK_DEADLINE') throw err
         lastErr = `${ch.base} ${ch.model}: ${String(err.message || err).slice(0, 200)}`
+        lastErrCode = String(err.code || '')
+        if (lastErrCode === 'LLM_TIMEOUT') break
         if (attempt === 0) await sleep(1200)
       }
     }
     console.warn(`[llm] 通道 ${ci + 1}/${channels.length} 失败，切换下一个: ` + lastErr.slice(0, 200))
   }
-  throw new Error('LLM 所有通道均失败: ' + lastErr)
+  const failure = new Error('LLM 所有通道均失败: ' + lastErr)
+  if (lastErrCode) failure.code = lastErrCode
+  throw failure
 }
 
 const SEARCH_DISCLAIMER =
@@ -341,7 +517,7 @@ function isToolsUnsupported(err) {
  *   tools      TOOLS schema 数组；空/未传则等价 chatJson
  *   maxRounds  工具循环上限；到达后请求不再携带 tools，强制模型输出最终 JSON
  *   onTool     (name, out) => void 工具调用观测
- *   forceFirstTool  默认 true：首轮 tool_choice=required 强制至少一次工具调用（防弱模型跳过工具直接编造）；
+ *   forceFirstTool  默认 true（主分析入口传 false）：开启时首轮 tool_choice=required；
  *              通道不支持 required（400/422）时自动退回 auto
  * @returns {{parsed, model, toolRounds}} parsed 须通过 isValid 校验
  *
@@ -349,19 +525,22 @@ function isToolsUnsupported(err) {
  * 去掉工具重试本轮；通道级失败切换下一通道（每通道 2 次尝试，与 chatJson 一致）。
  */
 export async function chatWithTools(messages, env, opt = {}) {
-  const { tools = null, maxRounds = 5, isValid, onTool, onEvent } = opt
+  const { tools = null, maxRounds = 2, isValid, onTool, onEvent } = opt
   const check = typeof isValid === 'function' ? isValid : () => true
   const channels = pickChannels(env, opt.providers)
   if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS）')
   let lastErr = ''
+  let lastErrCode = ''
   let allReasoning = ''
 
   for (let ci = 0; ci < channels.length; ci++) {
+    ensureTimeBudget(opt.deadline)
     const ch = channels[ci]
-    // noTools 通道（如知乎直答）跳过工具循环，直接纯推演，避免无谓的 400 降级开销
+    // noTools 通道跳过工具循环，直接纯推演，避免无谓的 400 降级开销
     let useTools = ch.noTools ? null : (tools && tools.length ? tools : null)
-    let requireFirst = opt.forceFirstTool !== false   // 首轮强制工具调用；通道不支持时退回 auto
+    let requireFirst = opt.forceFirstTool !== false   // 主分析传 false；其他调用默认首轮强制工具
     for (let attempt = 0; attempt < 2; attempt++) {
+      ensureTimeBudget(opt.deadline)
       try {
         const convo = messages.slice()
         for (let round = 0; ; round++) {
@@ -370,10 +549,12 @@ export async function chatWithTools(messages, env, opt = {}) {
           const choice = giveTools && requireFirst && round === 0 ? 'required' : 'auto'
           let msg
           try {
-            msg = await chatOnce(ch, convo, giveTools, env, choice, onEvent)
+            msg = await chatOnce(ch, convo, giveTools, env, choice, onEvent, { ...opt.traceMeta, round, channelIndex: ci + 1, attempt: attempt + 1 }, opt)
             if (msg.reasoning) allReasoning += msg.reasoning
           } catch (err) {
             if (giveTools && isToolsUnsupported(err)) {
+              // 通道不认服务端工具（如内置 browser_search）时一并摘掉，避免反复 400
+              ch.serverTools = null
               if (choice === 'required') {
                 requireFirst = false   // 通道不认 required：退回 auto 重试本轮
                 continue
@@ -388,8 +569,9 @@ export async function chatWithTools(messages, env, opt = {}) {
             let ci = 0
             for (const call of msg.tool_calls) {
               const name = call.function && call.function.name
+              const callStart = Date.now()
               const out = await executeTool(name, call.function && call.function.arguments, env)
-              if (onTool) onTool(name, out)
+              if (onTool) onTool(name, out, { durationMs: Date.now() - callStart, args: call.function && call.function.arguments })
               let content = JSON.stringify(out)
               if (name === 'search_web') content = SEARCH_DISCLAIMER + content
               // 部分网关（Ollama 等）不返回 tool_call.id：缺 id 时补一个，避免回放时被严格通道拒绝
@@ -399,31 +581,53 @@ export async function chatWithTools(messages, env, opt = {}) {
             continue
           }
           const parsed = extractJson(msg.content)
-          if (!parsed || !check(parsed)) {
-            throw new Error('输出不是合法 JSON schema: ' + String(msg.content || '').slice(0, 120))
+          if (msg.finish === 'length' || !parsed || !check(parsed)) {
+            throw invalidOutputError(msg)
           }
           return { parsed, model: msg._model, toolRounds: round, reasoning: allReasoning }
         }
       } catch (err) {
+        if (err.code === 'TASK_DEADLINE') throw err
         lastErr = `${ch.base} ${ch.model}: ${String(err.message || err).slice(0, 200)}`
+        lastErrCode = String(err.code || '')
+        if (lastErrCode === 'LLM_TIMEOUT') break
         if (attempt === 0) await sleep(1200)
       }
     }
     console.warn(`[llm] 通道 ${ci + 1}/${channels.length} 工具会话失败，切换下一个: ` + lastErr.slice(0, 200))
   }
-  throw new Error('LLM 所有通道均失败: ' + lastErr)
+  const failure = new Error('LLM 所有通道均失败: ' + lastErr)
+  if (lastErrCode) failure.code = lastErrCode
+  throw failure
 }
 
-/** 推演入口：默认挂联网情绪工具（TOOLS），最终输出仍须含 layers 数组 */
+/** 推演入口：默认挂联网情绪工具（TOOLS），最终输出须包含六段式框架的核心字段 */
 export async function reasonEvent(messages, env, opt = {}) {
   const { parsed, model, reasoning } = await chatWithTools(messages, env, {
     tools: opt.tools || null,
-    maxRounds: opt.maxRounds || Number(env.TOOLS_MAX_ROUNDS || 5),
-    isValid: (p) => Array.isArray(p.layers),
+    maxRounds: opt.maxRounds || Number(env.TOOLS_MAX_ROUNDS || 2),
+    // 框架缺段时重试，避免输出「有结论没依据」或半截结果
+    isValid: (p) => !!p
+      && typeof p.theme === 'string' && !!p.theme.trim()
+      && !!(p.logicLayer && p.logicLayer.narrative)
+      && !!(p.investmentOrder && p.investmentOrder.demand && p.investmentOrder.transmission && p.investmentOrder.selection)
+      && !!(p.dynamicAssessment && p.dynamicAssessment.stage && p.dynamicAssessment.verdict)
+      && Array.isArray(p.boards) && p.boards.length >= 3
+      && Array.isArray(p.coreTargets) && p.coreTargets.length >= 1
+      && p.coreTargets.every((t) => t && typeof t.eventLinkage === 'object'
+        && ['直接提及', '直接业务关联', '产业链传导', '情绪联想', '无可靠关联'].includes(t.eventLinkage.relationType)
+        && ['强', '中', '弱'].includes(t.eventLinkage.strength)
+        && typeof t.eventLinkage.relation === 'string' && t.eventLinkage.relation.trim()
+        && typeof t.eventLinkage.catalyst === 'string' && t.eventLinkage.catalyst.trim()
+        && typeof t.eventLinkage.evidence === 'string' && t.eventLinkage.evidence.trim()),
     onTool: opt.onTool,
     onEvent: opt.onEvent,
     providers: opt.providers,
+    traceMeta: opt.traceMeta,
     forceFirstTool: opt.forceFirstTool,
+    deadline: opt.deadline,
+    signal: opt.signal,
+    logContext: opt.logContext,
   })
   return { ...parsed, _model: model, _reasoning: reasoning }
 }

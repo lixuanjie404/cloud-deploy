@@ -1,6 +1,6 @@
-# CLAUDE.md
+# agent.md
 
-本文件为 Claude Code (claude.ai/code) 在本项目中提供操作指南。
+本文件为 code agent 在本项目中提供操作指南。
 
 ## 项目概述
 
@@ -111,21 +111,21 @@ npm run dev
 - 写入口径必须与读一致：指数落表 code 是 `indexDbCode()` → `idx_sh000300`（2026-11-25 修了 cron 写成 `000300` 导致指数停在 10-16 的 bug）。
 - 本机 wrangler（workerd）到 `push2his` 常被 `Network connection lost` 断连，node 直连正常；本地验证补全链路可在 `.tmp` 下用 node 脚本直接调 `runBarFill(env, missing, stale)`，`env` 用 `DB_*`。
 
-### 催化推演 · 联网情绪分析（function calls，2026-11-25 实施）
+### 催化推演 · AI 多阶分析（现状 2026-12-02）
 
-设计与实现细节见根目录《催化推演-联网情绪分析-设计.md》。链路：
+设计与实施顺序见根目录《催化推演-联网情绪分析-设计.md》。当前是**固定 Pipeline + 阶段内 ReAct 式工具循环**，不是完整 ReAct Agent；三个 layer 在同一次最终 JSON 中生成，尚未拆成四阶段推理。
 
-1. **预取情绪包**（`tools.mjs prefetchSentiment`，并行、失败不阻塞）：hot_stock 四源聚合 + 涨停原因/板块涨幅聚合，拼成 hotText/topicsText 注入轮 A user。
-2. **轮 A**（推演 + 消息网络情绪）：`chatWithTools` 按 OpenAI 兼容 tools 协议循环；**首轮 tool_choice=required 强制至少一次工具调用**（防弱模型跳过工具直接编造；通道不支持 required 时自动退回 auto，不支持 tools 时去 tools 退化纯推演）。输出在原 schema 上增 sentiment 块（heatLevel/bias/momentum/keyPosts/evidence）与层内 onlineSignal。
-3. 展示：card.mjs 与弹窗 renderCatDetail 各增“网络情绪”区块；无数据不占行。
+1. **预取情绪包**（`tools.mjs prefetchSentiment`，并行、失败不阻塞）：hot_stock 四源聚合 + 涨停原因/板块涨幅聚合，拼成 hotText/topicsText 注入主 LLM user。
+2. **主推演**：`chatWithTools` 按 OpenAI 兼容 tools 协议循环；首轮 `tool_choice=auto`，不强制调用工具。`TOOLS_MAX_ROUNDS` 默认 2（运行时限制 1–8），达到上限后收走 tools 并强制最终 JSON。单次 LLM 请求默认 300s；任务总超时默认关闭（`ANALYSIS_TASK_TIMEOUT=0`），请求超时不在同一通道原地重试。输出含三层 layers、sentiment、mentionedStocks、falsifier、confidence。
+3. **确定性核验**：提及个股还原/消歧 → 板块匹配 → 成分股与资金确认；之后可选知乎舆情增强。真实候选标的目前不会回灌主模型复核。
+4. **Trace 与质量基线**：`trace.mjs` 记录阶段、LLM 通道/轮次/用量、工具脱敏参数与结果摘要；成功结果含 `trace`，异步任务含 `progress.trace`。固定事件集与客观指标见 `tests/fixtures/analysis-baseline.json`、`workers/analyze/quality.mjs`，运行 `npm test` / `npm run eval:analysis -- <results.json>`。
+5. **分析缓存与任务复用**：异步提交接口在非 `refresh` 时依次复用 `catalyst_analysis_cache`、同事件 queued/running 任务、最近一次 done 任务结果；只有显式“重新分析”才取消旧任务并重跑。后台任务抢占成功后也会再查一次缓存，避免并发提交导致重复 LLM 调用。任务总超时由 `ANALYSIS_TASK_TIMEOUT` 控制，默认 `0`（关闭，不因累计耗时终止任务）；需要时可设为 180–1800 秒。单次 LLM 请求仍默认 300s，超时会中断请求并保存失败 Trace；最近 3 次超时请求的脱敏可复现报文保存在 `progress.llmFailures`，失败任务详情支持展开和复制。
 
-工具（`workers/analyze/tools.mjs`）：get_hot_stocks（hot_stock 多源聚合，5min 缓存）、get_stock_heat（人气排名+连板/炸板）、get_hot_topics（涨停原因计数+概念板块涨幅榜，fetchConceptBoards 已补 changePct 字段）、search_web（联网搜索，默认未配置不暴露，配置 SEARCH_PROVIDER/SEARCH_API_KEY 后启用）。硬性纪律：sentiment 无数据时整块 null 禁止编造；网络情绪只调整 confidence 与提示风险，禁止改变 layers 方向（templates.mjs 约束 7）。
+工具（`workers/analyze/tools.mjs`）：get_hot_stocks（hot_stock 多源聚合，5min 缓存）、get_stock_heat（人气排名+涨跌幅+连板/炸板）、get_hot_topics（涨停原因计数+概念板块涨幅榜）、search_web（知乎搜索，10min 缓存）。`activeTools` 只在 provider 真实可用且配置密钥时暴露 `search_web`；知乎 provider 优先使用 `SEARCH_API_KEY`，未设置时复用 `ZHIHU_ACCESS_SECRET`。硬性纪律：sentiment 无数据时整块 null 禁止编造；网络情绪只调整 confidence 与提示风险，禁止改变 layers 方向（templates.mjs 约束 7）。
 
-已修 bug：chatWithTools 的 giveTools 曾写成布尔表达式，导致 tools 参数丢失、模型静默降级并编造结果（2026-11-25）。
+**来源角标**：数据支撑结论使用 `[H]`（人气榜）、`[T]`（题材热度）、`[P]`（标的热度）、`[W编号]`（网络检索）。`index.mjs` 收集 ref→label 为 `sourceLegend`，卡片和弹窗渲染图例。质量脚本会校验角标是否存在，但生产硬门槛尚待实施。
 
-**来源角标（2026-11-25）**：网络/站内数据支撑的结论必须带角标 —— 工具结果返回 `ref`/`label`（H=人气榜、T=题材热度、P=标的热度、W#=网络检索条目），SYSTEM/guidance/CARRIER_SYSTEM 强制 evidence/onlineSignal/keyPosts 句尾带角标、禁止自造编号；`index.mjs` 用 onTool 收集 ref→label 为 `sourceLegend`，card 末尾与弹窗底部渲染图例，弹窗里 `[H]` 等由 `withRefs()` 转成可悬浮的 `.cat-ref` 上标（title=来源说明）。
-
-**模型优先级链（2026-11-25）**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`，密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底，但日常配置只需维护 `wrangler.jsonc` 与 `.dev.vars`。
+**模型优先级链**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`（当前 `groq,moma,openrouter`），密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底。
 
 ### 今日进度 · 量能图
 
@@ -153,7 +153,7 @@ npm run dev
 - `mysql2` 需 ≥ 3.13.0，且必须 `disableEval: true`（Workers 无 eval，结果超过 100 列时 mysql2 会走 eval 解析）。
 - 源库侧连接数：每个 Hyperdrive 配置约 20（Free）/ 100（Paid），池最小 5；Worker 到 Hyperdrive 的并发连接不设限。
 - 查询缓存默认开启：`max_age` 60s、`stale_while_revalidate` 15s，最长可调到 1h。
-- 本地开发：实测 wrangler 4.20.5 在未配 `localConnectionString` 时 `wrangler dev` 会直接报错退出；需设环境变量 `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`（本项目 wrangler 4.20.5 用此前缀），或在 `wrangler.jsonc` 的 hyperdrive 段补 `localConnectionString`。报错文案写 "Postgres" 是 wrangler 的通用模板，本项目用 `mysql://` 即可（miniflare 同时支持 postgres 与 mysql），不必装 Postgres。该变量由 wrangler 进程从 shell / `.env` 读取，写进 `.dev.vars` 无效。`npm run dev` / `npm start` 已改为 `scripts/wrangler-dev.mjs`，它从 `.dev.vars` 的 `MYSQL_*`（或 `DB_*`）自动拼连接串注入，无需手工设置、也不会把口令写进受版本控制的文件；直接跑 `npx wrangler dev` 仍需自己设变量。本机 `curl 127.0.0.1:8787` 需加 `--noproxy '*'`，否则请求会被系统代理拦走。`wrangler dev --remote` 不使用它。
+- 本地开发：实测 wrangler 4.20.5 在未配 `localConnectionString` 时 `wrangler dev` 会直接报错退出；需设环境变量 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`（wrangler 4.170.0 使用此前缀），或在 `wrangler.jsonc` 的 hyperdrive 段补 `localConnectionString`。报错文案写 "Postgres" 是 wrangler 的通用模板，本项目用 `mysql://` 即可（miniflare 同时支持 postgres 与 mysql），不必装 Postgres。该变量由 wrangler 进程从 shell / `.env` 读取，写进 `.dev.vars` 无效。`npm run dev` / `npm start` 已改为 `scripts/wrangler-dev.mjs`，它从 `.dev.vars` 的 `MYSQL_*`（或 `DB_*`）自动拼连接串注入，无需手工设置、也不会把口令写进受版本控制的文件；直接跑 `npx wrangler dev` 仍需自己设变量。本机 `curl 127.0.0.1:8787` 需加 `--noproxy '*'`，否则请求会被系统代理拦走。`wrangler dev --remote` 不使用它。
 - 直连回退（`DB_*`）仅供本地调试，当前**不校验证书**；生产请走 Hyperdrive。
 
 ## 配置

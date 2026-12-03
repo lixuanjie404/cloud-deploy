@@ -7,12 +7,14 @@
  *
  * 规则：
  * - 不同消息（eventKey）的任务互不取消，各自排队执行；
- * - 同一消息新任务提交时，旧的 queued/running 任务置 cancelled；
+ * - 非强制提交优先返回缓存/已完成结果，或复用同消息进行中的任务；
+ * - 强制提交（refresh=true）取消同消息旧任务并重新分析；
  * - 浏览器下发的 providers 含密钥，不落库；任务执行走服务端默认通道链。
  */
-import { eventKey } from './cache.mjs'
+import { eventKey, readAnalysisCache } from './cache.mjs'
 import { runPipeline } from './index.mjs'
-import { insertTask, cancelByEvent, claimTask, setTaskStatus, setTaskProgress, getTask, listTasks } from './taskstore.mjs'
+import { insertTask, cancelByEvent, claimTask, setTaskStatus, setTaskProgress, getTask, listTasks, findActiveTaskByEvent, findLatestDoneTaskByEvent } from './taskstore.mjs'
+import { analysisTaskTimeoutMs } from './budget.mjs'
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -25,8 +27,121 @@ function json(body, status = 200) {
   })
 }
 
-// 并发时 glm-5.3 单次调用可达 80s 且可能连跑 4 轮，留足余量（单次 LLM_TIMEOUT 为 300s）
-const TASK_TIMEOUT_MS = 360000
+export { analysisTaskTimeoutMs } from './budget.mjs'
+const PROGRESS_PERSIST_MS = 1500
+// 非流式下每轮思考是整块返回，单段上限放宽到 8000 字，避免长思考被截得只剩尾巴
+export const REASONING_LIMITS = { segmentChars: 8000, totalChars: 24000, segments: 12 }
+
+export function createAnalysisProgress() {
+  return { steps: [], thinking: '', reasoningSegments: [], tools: [], llmFailures: [], updatedAt: Date.now() }
+}
+
+function reasoningMeta(payload) {
+  const meta = payload && payload.meta && typeof payload.meta === 'object' ? payload.meta : payload
+  return {
+    stage: String((meta && meta.stage) || 'analysis'),
+    channelIndex: Number((meta && meta.channelIndex) || 0),
+    attempt: Number((meta && meta.attempt) || 0),
+    round: Number((meta && meta.round) || 0),
+    model: String((meta && meta.model) || ''),
+  }
+}
+
+function markAttemptFailed(progress, stage, channelIndex, attempt) {
+  for (const segment of progress.reasoningSegments) {
+    if (segment.stage === stage && segment.channelIndex === channelIndex && segment.attempt === attempt) segment.status = 'failed'
+  }
+}
+
+function trimReasoning(progress, activeKey) {
+  const segments = progress.reasoningSegments
+  while (segments.length > REASONING_LIMITS.segments) {
+    const index = segments.findIndex((segment) => segment.key !== activeKey)
+    segments.splice(index < 0 ? 0 : index, 1)
+  }
+  let total = segments.reduce((sum, segment) => sum + segment.text.length, 0)
+  while (total > REASONING_LIMITS.totalChars && segments.length > 1) {
+    const index = segments.findIndex((segment) => segment.key !== activeKey)
+    if (index < 0) break
+    total -= segments[index].text.length
+    segments.splice(index, 1)
+  }
+}
+
+export function applyProgressEvent(progress, type, payload) {
+  if (type === 'step') {
+    const runningStage = progress.steps.find((step) => step.status === 'running')
+    if (runningStage && runningStage.key !== payload.key) {
+      for (const segment of progress.reasoningSegments) {
+        if (segment.status === 'running' && segment.stage !== payload.key) segment.status = 'done'
+      }
+    }
+    const index = progress.steps.findIndex((step) => step.key === payload.key)
+    if (index >= 0) progress.steps[index] = { ...payload }
+    else progress.steps.push({ ...payload })
+    return true
+  }
+  if (type === 'thinking') {
+    const meta = reasoningMeta(payload)
+    for (const segment of progress.reasoningSegments) {
+      if (segment.stage === meta.stage && (segment.channelIndex !== meta.channelIndex || segment.attempt !== meta.attempt)) segment.status = 'failed'
+    }
+    const key = [meta.stage, meta.channelIndex, meta.attempt, meta.round, meta.model].join(':')
+    let segment = progress.reasoningSegments.find((item) => item.key === key)
+    if (!segment) {
+      segment = { key, ...meta, text: '', truncated: false, status: 'running' }
+      progress.reasoningSegments.push(segment)
+    }
+    const delta = String((payload && payload.delta) || '')
+    const nextText = segment.text + delta
+    segment.truncated = segment.truncated || nextText.length > REASONING_LIMITS.segmentChars
+    segment.text = nextText.slice(-REASONING_LIMITS.segmentChars)
+    segment.status = 'running'
+    progress.thinking = segment.text
+    trimReasoning(progress, key)
+    return true
+  }
+  if (type === 'trace_llm') {
+    const meta = reasoningMeta(payload)
+    for (const segment of progress.reasoningSegments) {
+      if (segment.stage !== meta.stage || segment.channelIndex !== meta.channelIndex || segment.attempt !== meta.attempt) continue
+      if (payload.status === 'error') segment.status = 'failed'
+      else if (payload.status === 'done' && Number(segment.round) === meta.round) segment.status = 'done'
+    }
+    return true
+  }
+  if (type === 'llm_failure_request') {
+    if (!Array.isArray(progress.llmFailures)) progress.llmFailures = []
+    progress.llmFailures.push(payload)
+    if (progress.llmFailures.length > 3) progress.llmFailures.shift()
+    return true
+  }
+  if (type === 'tool') {
+    progress.tools.push({ name: payload.name, at: payload.at, durationMs: payload.durationMs, error: payload.error })
+    if (progress.tools.length > 30) progress.tools.shift()
+    return true
+  }
+  if (type === 'trace') {
+    progress.trace = payload.trace
+    return true
+  }
+  return false
+}
+
+export function finishAnalysisProgress(progress, status) {
+  for (const segment of progress.reasoningSegments) {
+    if (segment.status !== 'running') continue
+    segment.status = status === 'done' ? 'done' : 'failed'
+  }
+}
+
+export function reusableSubmission(refresh, cache, activeTask, doneTask) {
+  if (refresh) return null
+  if (cache) return { kind: 'cache', result: cache.payload, cachedAt: cache.cachedAt }
+  if (activeTask) return { kind: 'active', task: activeTask }
+  if (doneTask && doneTask.result) return { kind: 'done', result: doneTask.result, cachedAt: doneTask.cachedAt }
+  return null
+}
 
 /** 执行单个任务：抢占 → 流水线（阶段边界检查取消）→ 写结果/失败 */
 export async function runTask(id, env) {
@@ -48,16 +163,28 @@ export async function runTask(id, env) {
   }
 
   let timer = null
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('任务执行超时（' + Math.round(TASK_TIMEOUT_MS / 1000) + 's）')), TASK_TIMEOUT_MS)
-  })
+  let timedOut = false
+  const timeoutMs = analysisTaskTimeoutMs(env)
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0
+  const controller = new AbortController()
+  let pipelinePromise = null
+  const timeout = timeoutMs > 0
+    ? new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        const err = new Error('任务执行超时（' + Math.round(timeoutMs / 1000) + 's）')
+        err.code = 'TASK_TIMEOUT'
+        reject(err)
+      }, timeoutMs)
+    })
+    : new Promise(() => {})
   const checkCancelled = async () => {
     const t = await getTask(env, id)
     if (!t || t.status !== 'running') throw new Error('任务已取消')
   }
 
-  // 进度快照：步骤 / 思考全文 / 工具调用；写库节流避免逐 token 写
-  const progress = { steps: [], thinking: '', tools: [], updatedAt: Date.now() }
+  // 进度快照：步骤 / 分组思考 / 工具调用；写库节流避免逐 token 写
+  const progress = createAnalysisProgress()
   let flushTimer = null
   let writing = false
   const persist = async () => {
@@ -70,38 +197,47 @@ export async function runTask(id, env) {
   }
   const schedulePersist = () => {
     if (flushTimer) return
-    flushTimer = setTimeout(() => { flushTimer = null; persist() }, 800)
+    flushTimer = setTimeout(() => { flushTimer = null; persist() }, PROGRESS_PERSIST_MS)
   }
   const onEvent = (type, payload) => {
-    if (type === 'step') {
-      const i = progress.steps.findIndex((s) => s.key === payload.key)
-      if (i >= 0) progress.steps[i] = { ...payload }
-      else progress.steps.push({ ...payload })
-      persist()
-    } else if (type === 'thinking') {
-      // 按增量追加：多轮/重试各自独立累加 reasoning_text，用 text 覆盖会丢失前序轮次
-      progress.thinking += String(payload.delta || '')
-      schedulePersist()
-    } else if (type === 'tool') {
-      progress.tools.push({ name: payload.name, at: payload.at })
-      if (progress.tools.length > 30) progress.tools.shift()
-      schedulePersist()
-    }
+    if (!applyProgressEvent(progress, type, payload)) return
+    if (type === 'step' || type === 'trace' || type === 'llm_failure_request') persist()
+    else schedulePersist()
   }
 
   try {
+    if (!(task.request && task.request.refresh)) {
+      const hit = await readAnalysisCache(env, eventKey(task.request && task.request.event))
+      if (hit) {
+        await checkCancelled()
+        const result = { ...hit.payload, cached: true, cachedAt: hit.cachedAt }
+        await setTaskStatus(env, id, 'done', { result })
+        console.log('[task] 命中分析缓存', id)
+        return
+      }
+    }
+    pipelinePromise = runPipeline(task.request.event, env, null, checkCancelled, onEvent, { signal: controller.signal, deadline, taskId: id })
     const result = await Promise.race([
-      runPipeline(task.request.event, env, null, checkCancelled, onEvent),
+      pipelinePromise,
       timeout,
     ])
+    finishAnalysisProgress(progress, 'done')
     await setTaskStatus(env, id, 'done', { result, progress })
     console.log('[task] 完成', id)
   } catch (err) {
+    if (timedOut || controller.signal.aborted) controller.abort(err)
+    if (pipelinePromise && controller.signal.aborted) {
+      await Promise.race([
+        pipelinePromise.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
+      ])
+    }
     let finalStatus = 'failed'
     try {
       const t = await getTask(env, id)
       if (t && t.status === 'cancelled') finalStatus = 'cancelled'
     } catch { /* 保留 failed */ }
+    finishAnalysisProgress(progress, finalStatus)
     try {
       await setTaskStatus(env, id, finalStatus, { error: String(err.message || err).slice(0, 500), progress })
     } catch (e) {
@@ -130,9 +266,33 @@ export async function handleSubmitTask(request, env, ctx) {
   }
 
   const key = eventKey(event)
+  const refresh = !!(body && (body.refresh || body.force))
   const id = crypto.randomUUID()
   // providers 含浏览器密钥，按前端承诺不落库；只保存事件与 refresh
-  const snapshot = { event, refresh: !!(body && (body.refresh || body.force)) }
+  const snapshot = { event, refresh }
+
+  if (!refresh) {
+    try {
+      const cache = await readAnalysisCache(env, key)
+      const activeTask = cache ? null : await findActiveTaskByEvent(env, key)
+      const doneTask = cache || activeTask ? null : await findLatestDoneTaskByEvent(env, key)
+      const reusable = reusableSubmission(refresh, cache, activeTask, doneTask)
+      if (reusable) {
+        if (reusable.kind === 'active') {
+          return json({ ok: true, taskId: reusable.task.id, status: reusable.task.status, reused: true })
+        }
+        return json({
+          ok: true,
+          status: 'done',
+          result: { ...reusable.result, cached: true, cachedAt: reusable.cachedAt },
+          cached: true,
+          cachedAt: reusable.cachedAt,
+        })
+      }
+    } catch (err) {
+      console.warn('[task] 缓存/任务复用查询失败，继续新建任务: ' + String(err.message || err).slice(0, 160))
+    }
+  }
 
   try {
     await cancelByEvent(env, key)

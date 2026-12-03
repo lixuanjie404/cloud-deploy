@@ -56,8 +56,8 @@ for (const id of chain) {
   if (keyRef && !merged[keyRef]) errors.push(`${id} 引用的密钥 ${keyRef} 未配置`)
 }
 
-if (worker.ZHIHU_PERSPECTIVE === 'on' && !merged.ZHIHU_ACCESS_SECRET) {
-  errors.push('ZHIHU_PERSPECTIVE=on，但 ZHIHU_ACCESS_SECRET 未配置')
+if (worker.SEARCH_PROVIDER === 'zhihu' && !merged.SEARCH_API_KEY && !merged.ZHIHU_ACCESS_SECRET) {
+  errors.push('SEARCH_PROVIDER=zhihu，但 SEARCH_API_KEY 与 ZHIHU_ACCESS_SECRET 均未配置')
 }
 
 if (!dev.DWS_ENTRY) warnings.push('未配置 DWS_ENTRY；如需运行 npm run sync:dingtalk，请在 .dev.vars 填写本机 dws CLI 路径')

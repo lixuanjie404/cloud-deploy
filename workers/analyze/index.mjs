@@ -14,10 +14,11 @@ import { reasonEvent } from './llm.mjs'
 import { matchBoard, mapAndConfirm, marketData } from './mapping.mjs'
 import { renderCard } from './card.mjs'
 import { eventKey, readAnalysisCache, writeAnalysisCache } from './cache.mjs'
-import { resolveMentionedStocks } from './resolve.mjs'
+import { resolveMentionedStocks, resolveCoreTargets } from './resolve.mjs'
 import { TOOLS, prefetchSentiment, activeTools } from './tools.mjs'
 import { pullOne } from '../cron.js'
-import { analyzeZhidaPerspective } from './zhida.mjs'
+import { createAnalysisTrace } from './trace.mjs'
+import { ensureTimeBudget } from './budget.mjs'
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -59,21 +60,44 @@ async function backfillDaily(env, codes) {
  * 多阶分析流水线。同步接口与异步队列共用；onCheck 为可选的取消检查回调（异步），
  * 在阶段边界调用，抛出即中止。LLM 请求本身不可中断，故不逐 token 检查。
  */
-export async function runPipeline(event, env, providers, onCheck, onEvent) {
+export async function runPipeline(event, env, providers, onCheck, onEvent, options = {}) {
   const t0 = Date.now()
+  const { signal, deadline } = options
+  const key = eventKey(event)
+  const trace = createAnalysisTrace(key)
+  // LLM 请求/响应落库时带上任务与事件标识
+  const logContext = { eventKey: key, taskId: options.taskId || '' }
+  trace.setObserver(onEvent)
+  const observe = (type, payload) => {
+    if (type === 'trace_llm') trace.llm(payload)
+    else emit(type, payload)
+  }
+  const stepStarted = new Map()
   const emit = (type, payload) => {
     if (typeof onEvent !== 'function') return
     try { onEvent(type, payload) } catch { /* 观测失败不阻断主流程 */ }
   }
-  const mark = (label, stepKey) => {
+  const mark = (label, stepKey, recordTrace = true) => {
     const ms = Date.now() - t0
+    const durationMs = stepKey ? Date.now() - (stepStarted.get(stepKey) || t0) : undefined
     console.log('[timing] ' + label + ' +' + ms + 'ms')
-    if (stepKey) emit('step', { key: stepKey, label, status: 'done', ms })
+    if (stepKey) {
+      emit('step', { key: stepKey, label, status: 'done', ms })
+      if (recordTrace) trace.step(stepKey, label, 'done', durationMs)
+    }
   }
-  const step = (stepKey, label) => emit('step', { key: stepKey, label, status: 'running' })
-  const check = async () => { if (typeof onCheck === 'function') await onCheck() }
-  const key = eventKey(event)
+  const step = (stepKey, label, recordTrace = true) => {
+    stepStarted.set(stepKey, Date.now())
+    emit('step', { key: stepKey, label, status: 'running' })
+    if (recordTrace) trace.step(stepKey, label, 'running')
+  }
+  const check = async () => {
+    ensureTimeBudget(deadline, 15000)
+    if (signal && signal.aborted) throw signal.reason || new Error('任务已取消')
+    if (typeof onCheck === 'function') await onCheck()
+  }
 
+  try {
   // 1. 板块列表 + 市场基础数据（并行）
   step('boards', '读取板块与市场数据')
   let [boards, market] = await Promise.all([
@@ -104,12 +128,13 @@ export async function runPipeline(event, env, providers, onCheck, onEvent) {
       }
     }
   }
-  const onTool = (name, out) => {
+  const onTool = (name, out, meta = {}) => {
     collectLegend(out)
-    emit('tool', { name, at: Date.now() - t0 })
+    trace.tool(name, meta.args, out, meta.durationMs)
+    emit('tool', { name, at: Date.now() - t0, durationMs: meta.durationMs, error: out && out.error })
   }
   const tools = activeTools(env)
-  const maxRounds = Math.min(8, Math.max(1, Number(env.TOOLS_MAX_ROUNDS) || 5))
+  const maxRounds = Math.min(8, Math.max(1, Number(env.TOOLS_MAX_ROUNDS) || 2))
   const messages = withToolGuidance(
     buildMessages(event, boardNames, classified, sentimentPack),
     maxRounds,
@@ -120,62 +145,100 @@ export async function runPipeline(event, env, providers, onCheck, onEvent) {
   // 3. LLM 推演（带联网情绪工具；通道不支持 tools 时自动降级纯推演）
   // 预取包已含人气榜/题材热度，首轮不强制调工具：避免 glm-5.3 多跑一轮（约 40-60s）
   step('llmA', '多阶推演（轮 A）')
-  const result = await reasonEvent(messages, env, { tools, maxRounds, onTool, onEvent, providers, forceFirstTool: false })
+  const result = await reasonEvent(messages, env, { tools, maxRounds, onTool, onEvent: observe, providers, forceFirstTool: false, traceMeta: { stage: 'main-analysis' }, logContext, signal, deadline })
   mark('LLM-A(推演)', 'llmA')
   await check()
 
   // 3.5 提及个股确定性还原（suggest 校验名称/代码，多候选消歧）
   step('resolve', '还原提及标的')
-  const mentionedStocks = await resolveMentionedStocks(result.mentionedStocks, event, env)
+  const mentionedStocks = await resolveMentionedStocks(result.mentionedStocks, event, env, observe, { signal, deadline, logContext })
   mark('resolve(个股还原)', 'resolve')
+
+  // 3.6 核心标的核验（名称→代码以东财为准，补 F10 主营）
+  step('targets', '核验核心标的')
+  const coreTargets = await resolveCoreTargets(result.coreTargets)
+  mark('coreTargets(核心标的)', 'targets')
+  await check()
 
   // 4. 板块名匹配 → 标的映射
   const boardSet = []
-  for (const layer of result.layers || []) {
-    const names = Number(layer.level) === 3
-      ? (layer.boards || [])
-      : (layer.targets || []).map((t) => t.board)
-    for (const name of names || []) {
-      const board = matchBoard(name, boards)
-      if (board && !boardSet.some((b) => b.code === board.code)) boardSet.push(board)
-    }
+  for (const item of result.boards || []) {
+    const name = typeof item === 'string' ? item : (item && item.board)
+    if (!name) continue
+    const board = matchBoard(name, boards)
+    if (board && !boardSet.some((b) => b.code === board.code)) boardSet.push(board)
   }
   step('mapping', '匹配题材与标的')
   const candidates = await mapAndConfirm(boardSet, market.ztMap, market.flowMap)
   mark('mapAndConfirm(标的映射)', 'mapping')
   await check()
 
-  // 4.5 知乎深度视角（可选增强：大众关注 / 舆情定性判断）
-  // 凭证未配置或开关未开启时跳过；失败不阻塞主链路。
-  step('zhida', '知乎舆情视角')
-  let zhidaPerspective = null
-  try {
-    zhidaPerspective = await analyzeZhidaPerspective({ event, layers: result.layers, candidates, env, onEvent })
-  } catch (err) {
-    console.log('[analyze] 知乎视角跳过:', String(err.message || err).slice(0, 160))
-    zhidaPerspective = { enabled: true, error: String(err.message || err).slice(0, 200) }
-  }
-  mark('zhida(舆情视角)', 'zhida')
-
   const legendArr = Array.from(sourceLegend.entries()).map(([ref, label]) => ({ ref, label }))
+  const analysisTrace = trace.finish('done')
+  console.log('[analysis_trace]', JSON.stringify(analysisTrace))
+  const analyzed = {
+    ...result,
+    theme: result.theme || (result.event && result.event.summary) || event.title || '',
+    conclusion: result.conclusion || '',
+    logicLayer: result.logicLayer || null,
+    logicEssence: result.logicEssence || '',
+    investmentOrder: result.investmentOrder || null,
+    coreTargets,
+    boards: result.boards || [],
+    dynamicAssessment: result.dynamicAssessment || null,
+  }
   const data = {
+    schemaVersion: 2,
     type: classified.type,
-    event: result.event || {},
+    event: analyzed.event || {},
+    theme: analyzed.theme,
+    conclusion: analyzed.conclusion,
+    logicLayer: analyzed.logicLayer,
+    logicEssence: analyzed.logicEssence,
+    investmentOrder: analyzed.investmentOrder,
+    coreTargets: analyzed.coreTargets,
+    boards: analyzed.boards,
+    dynamicAssessment: analyzed.dynamicAssessment,
     mentionedStocks,
-    layers: result.layers || [],
-    falsifier: result.falsifier || '',
-    confidence: result.confidence,
-    sentiment: result.sentiment || null,
-    zhidaPerspective,
+    confidence: analyzed.confidence,
+    sentiment: analyzed.sentiment || null,
     sourceLegend: legendArr,
     candidates,
-    model: result._model || '',
-    card: renderCard({ event, result, candidates, sourceLegend: legendArr, date: todayStr() }),
+    model: analyzed._model || '',
+    trace: analysisTrace,
+    card: renderCard({ event, result: analyzed, candidates, sourceLegend: legendArr, date: todayStr() }),
   }
-  step('cache', '写入分析结果')
+  step('cache', '写入分析结果', false)
   await writeAnalysisCache(env, key, data)
-  mark('writeCache', 'cache')
+  mark('writeCache', 'cache', false)
   return data
+  } catch (err) {
+    const analysisTrace = trace.finish('error', err.message || err)
+    console.log('[analysis_trace]', JSON.stringify(analysisTrace))
+    throw err
+  }
+}
+
+/**
+ * 只读查询事件分析缓存：命中返回结果，未命中不会触发分析（供点击事件源时直接展示历史结果）
+ * @param {Request} request
+ * @param {object} env
+ */
+export async function handleAnalyzeCache(request, env) {
+  if (request.method !== 'POST') return json({ ok: false, error: '仅支持 POST' }, 405)
+  let body
+  try { body = await request.json() } catch { return json({ ok: false, error: '请求体不是合法 JSON' }, 400) }
+  const event = body && body.event
+  if (!event || !(event.title || event.content)) {
+    return json({ ok: false, error: '缺少 event.title / event.content' }, 400)
+  }
+  const hit = await readAnalysisCache(env, eventKey(event))
+  return json({
+    ok: true,
+    cached: !!hit,
+    result: hit ? { ...hit.payload, cached: true, cachedAt: hit.cachedAt } : null,
+    cachedAt: hit ? hit.cachedAt : '',
+  })
 }
 
 export async function handleAnalyze(request, env, ctx) {
@@ -204,7 +267,7 @@ export async function handleAnalyze(request, env, ctx) {
       if (hit) return json({ ok: true, ...hit.payload, cached: true, cachedAt: hit.cachedAt })
     }
     const data = await runPipeline(event, env, providers)
-    const codes = collectCodes(data.candidates, data.mentionedStocks)
+    const codes = collectCodes(data.candidates, [...data.mentionedStocks, ...data.coreTargets])
     if (codes.length) {
       console.log('[analyze] 异步补拉日K', codes.join(','))
       const task = backfillDaily(env, codes)

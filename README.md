@@ -5,8 +5,8 @@
 ## 功能
 
 - **行情接口**：日 K 线、分时量能、辨识度因子，只读；数据源东方财富
-- **催化推演**：事件源（钉钉群消息从库 / 新华财经实时）→ LLM 多阶推演 → 板块匹配 → 成分股 + 资金确认 → 卡片渲染
-- **舆情视角增强（可选）**：知乎直答 `zhida-thinking-1p5` 从大众关注角度对催化事件做定性判断，结果落在响应的 `zhidaPerspective` 字段；凭证缺失或未开启开关时自动跳过，不阻塞主链路
+- **催化推演**：事件源（钉钉群消息从库 / 新华财经实时）→ 固定分析流水线（阶段内支持 ReAct 式工具循环）→ 板块匹配 → 成分股 + 资金确认 → 卡片渲染
+- **质量与可观测性**：固定事件基线、客观质量指标、脱敏调用 Trace；结果含 `trace`，异步任务进度含 `progress.trace`
 - **公司识别**：文中提及个股经东财名称搜索确定性还原（简称/拼音缩写 → 官方名称 + 代码），多候选简称附 F10 主营简介做语境消歧，不信任 LLM 记忆代码
 - **定时落表**：Cron 每交易日收盘后增量写入日 K（`daily_bar`）；每小时聚合东财/同花顺/雪球/淘股吧热门人气股写入 `hot_stock`（辨识度候选池读表）；AI 分析命中标的后异步补拉日 K 入库
 - **钉钉推送**：分析结果经群机器人 Webhook 推送（加签或关键词模式）
@@ -43,7 +43,7 @@
    ```bash
    npm run dev              # 本地站点 http://127.0.0.1:8787
    ```
-   `npm run dev` 会自动从 `.dev.vars` 的 MySQL 参数拼出 Hyperdrive 本地连接串，无需手填。
+   `npm run dev` 会自动从 `.dev.vars` 的 MySQL 参数拼出 Hyperdrive 本地连接串，无需手填。若本机访问 Groq 需要代理，设置 `HTTP_PROXY` / `HTTPS_PROXY` 后启动即可；启动器会通过仅监听 `127.0.0.1` 的桥接服务转发 Groq 请求，生产部署不受影响。
 
 5. 同步钉钉群消息到数据库（可选）：
    ```bash
@@ -125,7 +125,7 @@ npm run vars:push -- --push --only=GROQ_API_KEY,DXX_TOKEN
 通道链配置在 `wrangler.jsonc` 的 `LLM_CHAIN`（逗号分隔的通道 ID，**顺序即优先级**；第一个失败后自动切下一个）：
 
 ```
-LLM_CHAIN=groq,openrouter
+LLM_CHAIN=groq,moma,openrouter
 ```
 
 每个通道的 **URL / 密钥变量名 / 模型必须显式配置**，缺少任一项即跳过该通道：
@@ -133,7 +133,10 @@ LLM_CHAIN=groq,openrouter
 ```dotenv
 LLM_GROQ_BASE=https://api.groq.com/openai/v1
 LLM_GROQ_KEY_ENV=GROQ_API_KEY          # 变量名，真实 key 走 wrangler secret / 本地 .dev.vars
-LLM_GROQ_MODELS=qwen/qwen3.8-27b
+LLM_GROQ_MODELS=openai/gpt-oss-120b
+LLM_MOMA_BASE=https://moma.cmecloud.cn/v1
+LLM_MOMA_KEY_ENV=MOVACLOUD_KEY
+LLM_MOMA_MODELS=glm-5.3
 LLM_OPENROUTER_BASE=https://openrouter.ai/api/v1
 LLM_OPENROUTER_KEY_ENV=OPENROUTER_API_KEY
 LLM_OPENROUTER_MODELS=openrouter/free
@@ -154,66 +157,26 @@ LLM_OPENROUTER_MODELS=openrouter/free
 | `moma` | 移动云深度思考，thinking 保持 enabled |
 | `groq` | 快通道；可用模型 `openai/gpt-oss-120b` |
 | `openrouter` | 免费模型兜底 |
-| `zhida` | 知乎直答（自定义鉴权头 / 精简请求体） |
 
-- 能力特性（thinking / 鉴权头 / 精简请求体）由代码模板固定，不暴露配置覆盖，防止误关思考能力或破坏鉴权。
+- 能力特性（thinking 等）由代码模板固定，不暴露配置覆盖，防止误关思考能力。
 - OpenRouter 免费模型有 50 次/天限额（账户累计充值 $10 后升到 1000 次/天），失败请求也计数，详见 OpenRouter 官方文档。
-
-**独立 LLM 路径**：除主推演链外，还有一条独立调用路径——知乎舆情轮，由 `LLM_ZHIDA_ROUND_*`（`BASE / KEY_ENV / MODELS` 三件套）配置，配合 `ZHIHU_PERSPECTIVE` 开关。
 
 **简称消歧不单独配置**：多候选公司消歧固定使用 `LLM_CHAIN` 最后一个通道的模型（通常是兜底/免费模型）。
 
-### 知乎直答（舆情视角增强，可选）
+### 分析任务超时预算
 
-在催化推演的标的分析之后增加一轮深度思考，从大众关注 / 舆情角度给出定性判断，结果落在响应的 `zhidaPerspective` 字段。未配置凭证或开关关闭时自动跳过，不影响主链路。
+异步分析任务默认关闭总超时（`ANALYSIS_TASK_TIMEOUT=0`），不会因累计执行时间被强制终止；如需要可配置为正数，允许范围 180–1800 秒。单次 LLM 请求仍保留 `LLM_TIMEOUT`（当前 300 秒）的防挂死保护，主推演和简称消歧共享同一 deadline。请求超时后不在同一通道原地重试，避免两次慢请求耗尽预算。总 deadline 触发后会中断进行中的 LLM 请求，并把失败阶段与 Trace 一起写入任务进度。
 
-**1. 取得凭证**
+LLM 超时会把最近 3 次可复现请求保存到任务进度的 `llmFailures`，包含接口、模型、阶段、通道/尝试/轮次、请求体和脱敏请求头；真实 API Key 不会保存。失败任务详情中可展开查看并复制报文，用于替换密钥后手动再次调用。
 
-在知乎开放平台创建应用并取得 Access Secret（`developer.zhihu.com`）。
+### 分析质量、Trace 与搜索状态
 
-**2. 启用**
+当前“多阶分析”是固定 Pipeline + 阶段内 ReAct 式工具循环；三个 layer 由一次最终 JSON 生成，尚未拆成四次独立推理。目标四阶段方案、实施顺序和当前代码事实见《催化推演-联网情绪分析-设计.md》。
 
-在 `.dev.vars` 配置密钥：
-
-```dotenv
-ZHIHU_ACCESS_SECRET=你的AccessSecret
-```
-
-在 `wrangler.jsonc` 把 `ZHIHU_PERSPECTIVE` 由 `"off"` 改为 `"on"`，然后执行：
-
-```bash
-npm run config:check
-npm run deploy
-```
-
-`npm run deploy` 会先推送密钥，再部署普通配置。本地运行 `npm run dev` 时会读取同一份 `wrangler.jsonc` 开关和 `.dev.vars` 密钥。改完 `.dev.vars` 记得执行 `npm run vars:seal` 更新加密备份。
-
-**3. 验证**
-
-```bash
-curl -s -X POST 'http://127.0.0.1:8787/api/analyze' \
-  -H 'Content-Type: application/json' \
-  -d '{"event":{"title":"AI Agent 概念持续发酵","content":"某板块受事件催化大幅波动"}}' \
-  | grep -o '"zhidaPerspective":{[^}]*}'
-```
-
-返回含 `"enabled":true` 且有 `summary` 即生效；`"enabled":false` 时看 `reason` 区分是凭证缺失还是开关未开。
-
-> 深度思考档较慢，超时默认沿用 `LLM_TIMEOUT`（300000ms），可用 `ZHIHU_TIMEOUT` 单独调整。思考过程 `reasoning_content` 会保留在结果的 `reasoning` 字段，**不关闭 thinking**。调用失败（额度 / 鉴权 / 网络）时该轮自动跳过并记日志，主分析结果照常返回。
-
-**4. 可选：作为通用推演通道**
-
-如需让直答参与主推演（而不只是舆情轮），在 `LLM_CHAIN` 加 `zhida`，并按配置驱动规则填三项：
-
-```
-LLM_CHAIN=groq,openrouter,zhida
-LLM_ZHIDA_ROUND_BASE=https://developer.zhihu.com/v1
-LLM_ZHIDA_ROUND_KEY_ENV=ZHIHU_ACCESS_SECRET
-LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
-```
-
-- `zhida` 的能力特性（鉴权头 `{timestamp}` / 精简请求体 / 无工具循环）由 `workers/analyze/providers.mjs` 模板固定，不需配置
-- 本地需在 `.dev.vars` 填 `ZHIHU_ACCESS_SECRET`；线上由 `npm run deploy` 自动推送为 Cloudflare secret
+- 运行自动化测试：`npm test`。
+- 评估固定事件集：准备 `.tmp/analysis-results.json` 后执行 `npm run eval:analysis -- .tmp/analysis-results.json --output .tmp/analysis-quality.json`。输入格式与指标定义见设计文档；首次真实模型数值基线尚待批量测评。
+- Trace 随成功结果保存在 `trace`，异步任务保存在 `progress.trace`，包含阶段、LLM 通道/轮次/Token、工具参数与结果摘要、耗时和错误；不记录密钥、完整提示词或完整工具原文。
+- `search_web` 已支持知乎搜索 API。`SEARCH_PROVIDER=zhihu` 时优先使用 `SEARCH_API_KEY`，未设置则复用 `ZHIHU_ACCESS_SECRET`；密钥缺失或 provider 未实现时不会向模型暴露该工具。
 
 ## API 一览
 
@@ -224,6 +187,8 @@ LLM_ZHIDA_ROUND_MODELS=zhida-thinking-1p5
 | `/api/intraday/*` | GET | 分时量能（含竞价） |
 | `/api/feat/*` | GET | 辨识度因子（请求时实时拉取计算）；候选池热榜读 `hot_stock`（每小时四源聚合），涨幅/成交额榜补非涨停强势股 |
 | `/api/catalyst/events` | GET | 催化事件源（钉钉从库 / 新华实时） |
+| `/api/analyze/tasks` | POST | 提交 AI 多阶分析异步任务；非强制提交命中缓存或复用同事件进行中/最近成功任务，`refresh:true` 才重新分析 |
+| `/api/analyze/tasks/:id` | GET | 查询任务状态、进度与结果 |
 | `/api/analyze` | POST | AI 多阶分析：`{event:{title,content},refresh?}`，结果带 MySQL 缓存 |
 | `/api/push` | POST | 分析结果推送钉钉群 |
 

@@ -14,8 +14,9 @@ import { handleIntradayRequest } from './intraday.js'
 import { handleSuggestRequest } from './suggest.js'
 import { handleFeatRequest } from './feat.js'
 import { handleSectorShare, handleSectorRefresh } from './sector.js'
-import { handleAnalyze } from './analyze/index.mjs'
+import { handleAnalyze, handleAnalyzeCache } from './analyze/index.mjs'
 import { handleSubmitTask, handleListTasks, handleGetTask } from './analyze/queue.mjs'
+import { handleLlmLogs, handleLlmLogDetail } from './analyze/logs.mjs'
 import { handlePush } from './push.js'
 import { handleEvents } from './events.js'
 import { scheduled as cronScheduled } from './cron.js'
@@ -75,6 +76,14 @@ export default {
       return handleEvents(request, env, url)
     }
 
+    // 催化推演：模型请求 / 响应记录（只读）
+    if (url.pathname === '/api/analyze/logs') {
+      return handleLlmLogs(request, env, url)
+    }
+    if (url.pathname.startsWith('/api/analyze/logs/')) {
+      return handleLlmLogDetail(request, env, decodeURIComponent(url.pathname.slice('/api/analyze/logs/'.length)))
+    }
+
     // 催化推演：异步多阶分析任务队列（提交 / 列表 / 单任务详情）
     if (url.pathname === '/api/analyze/tasks') {
       return request.method === 'POST'
@@ -83,6 +92,11 @@ export default {
     }
     if (url.pathname.startsWith('/api/analyze/tasks/')) {
       return handleGetTask(request, env, decodeURIComponent(url.pathname.slice('/api/analyze/tasks/'.length)))
+    }
+
+    // 催化推演：只读分析缓存查询（点击事件源时命中即展示历史结果，不触发分析）
+    if (url.pathname === '/api/analyze/cache') {
+      return handleAnalyzeCache(request, env)
     }
 
     // 催化推演：AI 多阶分析（同步接口，保留兼容；命中标的后 ctx.waitUntil 异步补拉日K入库）

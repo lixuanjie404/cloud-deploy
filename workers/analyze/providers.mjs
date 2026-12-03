@@ -6,7 +6,8 @@
  * 本文件只提供无法用简单字符串表达的能力特性：
  *   extraBody    通道专有请求体（如 thinking / max_tokens），原样合并进 body
  *   headers      自定义请求头，值里的 {timestamp} 每次请求替换为秒级 Unix 时间戳
- *   minimalBody  只发 model/messages/stream（知乎直答只保证这三字段）
+ *   serverTools  通道服务端内置工具（如 Groq 的 browser_search），随 tools 一起下发
+ *   minimalBody  只发 model/messages/stream
  *   noTools      跳过工具循环，按纯推演处理
  *
  * 未定义的 ID 使用空能力特性（纯 OpenAI 兼容通道）。
@@ -19,17 +20,15 @@ export const PROVIDER_TEMPLATES = {
     extraBody: { max_tokens: 16384, thinking: { type: 'enabled', budget_tokens: 4096 } },
   },
 
-  // Groq：默认快通道（Preview 模型可能下线，稳定替代 openai/gpt-oss-120b）
-  groq: {},
+  // Groq：GPT-OSS 通道；browser_search 为服务端内置工具（openai/gpt-oss-20b/120b 支持）
+  groq: {
+    extraBody: { reasoning_effort: 'medium', include_reasoning: true },
+    serverTools: [{ type: 'browser_search' }],
+  },
 
-  // OpenRouter：兜底免费模型
-  openrouter: {},
-
-  // 知乎直答：自定义鉴权头 + 精简请求体 + 无工具循环
-  zhida: {
-    headers: { 'X-Request-Timestamp': '{timestamp}' },
-    minimalBody: true,
-    noTools: true,
+  // OpenRouter：兜底免费路由；关闭推理，避免 reasoning tokens 耗尽额度后正文为空
+  openrouter: {
+    extraBody: { reasoning: { effort: 'none' } },
   },
 }
 

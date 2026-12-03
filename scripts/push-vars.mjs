@@ -8,7 +8,7 @@
  *
  * 为什么要分类（不能无脑全推）：
  *   1. Cloudflare 同一个 Worker 不允许同名 secret 与 var 共存。wrangler.jsonc 的 vars 里
- *      已经声明过的键（LLM_CHAIN / LLM_*_BASE / LLM_*_MODELS / ZHIHU_PERSPECTIVE 等）再去
+ *      已经声明过的键（LLM_CHAIN / LLM_*_BASE / LLM_*_MODELS / ANALYSIS_TASK_TIMEOUT 等）再去
  *      `secret put` 会直接失败：Binding name 'XXX' already in use [code: 10053]。
  *      → 这类键部署时由配置文件下发，脚本只提示、不推送。
  *   2. MYSQL_* / DB_* 是本地 wrangler dev 的直连回退参数，线上走 Hyperdrive 绑定，
