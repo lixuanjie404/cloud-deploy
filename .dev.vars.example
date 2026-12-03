@@ -1,0 +1,39 @@
+# 本地开发与密钥配置：复制为 .dev.vars（已被 .gitignore 忽略）。
+# 普通 Worker 配置统一放在 wrangler.jsonc，这里不要重复维护 LLM_CHAIN / 模型 / 开关等参数。
+
+# 一、MySQL 本地连接（npm run dev 与本地脚本使用；线上走 Hyperdrive）
+MYSQL_HOST=db.example.com
+MYSQL_PORT=3306
+MYSQL_USERNAME=app_ro
+MYSQL_PASSWORD=
+MYSQL_DATABASE=market
+
+# 可选：本地直连 SSL / 表白名单；普通 Worker 配置优先在 wrangler.jsonc 管理
+# DB_SSL=on
+# DB_SSL_INSECURE=on
+
+# 二、密钥（线上由 npm run deploy 自动推送为 Cloudflare secrets）
+# LLM_CHAIN 中包含哪个通道，就需要对应密钥；未使用的通道可留空。
+MOVACLOUD_KEY=
+GROQ_API_KEY=
+OPENROUTER_API_KEY=
+ZHIHU_ACCESS_SECRET=
+
+# 新华财经、钉钉、duanxianxia
+XINHUA_KEY=
+DINGTALK_WEBHOOK=
+DINGTALK_SECRET=
+DXX_TOKEN=
+
+# 可选联网搜索；SEARCH_PROVIDER 在 wrangler.jsonc 中设置
+# SEARCH_API_KEY=
+
+# 三、仅本机脚本使用
+# dws CLI 入口与群名（npm run sync:dingtalk）
+DWS_ENTRY=C:/Users/<你的用户名>/.workbuddy/binaries/node/cli-connector-packages/node_modules/dingtalk-workspace-cli/bin/dws.js
+DWS_GROUP=每日调研──破晓📈
+
+# 本地 catalyst 单次 LLM 调用参数（可选）
+# LLM_SAMPLES=1
+# LLM_TEMPERATURE=0.2
+# XINHUA_TIMEOUT=60000

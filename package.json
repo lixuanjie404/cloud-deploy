@@ -2,7 +2,38 @@
   "name": "node-http",
   "version": "1.0.0",
   "type": "module",
+  "scripts": {
+    "//deploy": "部署单 Worker（前端资源 + API + Cron）到 Cloudflare",
+    "config:check": "node scripts/config-doctor.mjs",
+    "vars:push": "node scripts/push-vars.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "//dev": "本地启动 http://127.0.0.1:8787（自动拼 Hyperdrive 连接串）",
+    "dev": "node scripts/wrangler-dev.mjs",
+    "//start": "同 dev，别名",
+    "start": "node scripts/wrangler-dev.mjs",
+    "//sync:dingtalk": "本机同步钉钉群消息到 MySQL（依赖 dws CLI，需绕过沙箱运行）",
+    "sync:dingtalk": "node scripts/sync-dingtalk.mjs",
+    "//setup": "新机器：用口令解密 .dev.vars.enc → .dev.vars",
+    "setup": "node scripts/dev-vars.mjs open",
+    "//hooks:install": "新机器一次性启用仓库内 pre-commit hook（防止忘记 seal）",
+    "hooks:install": "git config core.hooksPath scripts/hooks",
+    "//vars:seal": "改完 .dev.vars 后重新加密入库（每次改配置后必做）",
+    "vars:seal": "node scripts/dev-vars.mjs seal",
+    "//vars:check": "提交前比对 .dev.vars 与 .dev.vars.enc 是否同步（无需口令，hook 自动调用）",
+    "vars:check": "node scripts/check-vars-sync.mjs"
+  },
   "dependencies": {
-    "node-fetch": "^3.3.2"
+    "compression": "^1.8.0",
+    "express": "^5.1.0",
+    "http-proxy-middleware": "^3.0.5",
+    "mysql2": "^3.24.6",
+    "node-fetch": "^3.3.2",
+    "path-to-regexp": "^8.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.13.0",
+    "@types/service-worker-mock": "^2.0.4",
+    "helmet": "^8.1.0",
+    "wrangler": "^4.20.5"
   }
 }
