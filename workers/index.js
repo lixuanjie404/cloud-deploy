@@ -18,7 +18,7 @@ import { handleAnalyze, handleAnalyzeCache } from './analyze/index.mjs'
 import { handleSubmitTask, handleListTasks, handleGetTask } from './analyze/queue.mjs'
 import { handleLlmLogs, handleLlmLogDetail } from './analyze/logs.mjs'
 import { handlePush } from './push.js'
-import { handleEvents } from './events.js'
+import { handleEvents, handleImage } from './events.js'
 import { scheduled as cronScheduled } from './cron.js'
 
 const dxxHost = 'https://duanxianxia.cn'
@@ -74,6 +74,10 @@ export default {
     // 催化推演：事件源（钉钉从库/新华实时）
     if (url.pathname === '/api/catalyst/events') {
       return handleEvents(request, env, url)
+    }
+    // 催化推演：钉钉图片（从 MySQL BLOB 出图）
+    if (url.pathname === '/api/catalyst/image') {
+      return handleImage(request, env, url)
     }
 
     // 催化推演：模型请求 / 响应记录（只读）

@@ -732,10 +732,13 @@
       .cat-event.is-active { background: var(--accent-soft); border-left: 3px solid var(--accent); padding-left: 9px; }
       .cat-event .t { font-size: 12px; line-height: 1.5; }
       .cat-event .m { font-size: 10px; color: var(--muted); margin-top: 4px; }
+      .cat-img-flag { color: var(--accent); font-size: 10px; }
       .cat-message-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
       .cat-message-title { flex: 1; font-size: 13px; font-weight: 600; line-height: 1.5; }
       .cat-message-meta { font-size: 10px; color: var(--muted); margin-bottom: 10px; }
       .cat-message-body { font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+      .cat-message-images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      .cat-message-images img { width: 180px; max-width: 100%; max-height: 180px; object-fit: contain; border: 1px solid var(--timeline-border); border-radius: 4px; cursor: zoom-in; background: var(--card); }
       .cat-msg-btn { font-family: inherit; font-size: 11px; padding: 4px 12px; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: #fff; cursor: pointer; white-space: nowrap; }
       .cat-msg-btn:hover { opacity: .9; }
       .cat-analysis { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--timeline-border); }
@@ -4070,8 +4073,9 @@
     const t = catFriendly(e.title || e.content || '(无标题)')
     // 单来源页签下来源标签冗余，省略
     const badge = catSource === 'both' ? '<span class="cat-src">' + catEsc(e.source || '?') + '</span>' : ''
+    const imgFlag = Array.isArray(e.images) && e.images.length ? ' <span class="cat-img-flag">[图]</span>' : ''
     return '<div class="cat-event" data-idx="' + i + '">' +
-      '<div class="t">' + badge + catEsc(t) + '</div>' +
+      '<div class="t">' + badge + catEsc(t) + imgFlag + '</div>' +
       '<div class="m">' + catEsc(e.time || '') + '</div></div>'
   }
   // 分析结果宿主：消息模块下方的独立容器，进度/思考/结果都渲染到这里
@@ -4102,6 +4106,17 @@
         '</div>' +
         (meta ? '<div class="cat-message-meta">' + meta + '</div>' : '') +
         '<div class="cat-message-body">' + catEsc(catFriendly(body)) + '</div>'
+      // 钉钉图片：正文里的 mediaId 占位由 catFriendly 收敛，这里渲染真实缩略图
+      const imgs = Array.isArray(e.images) ? e.images : []
+      if (imgs.length) {
+        const gallery = document.createElement('div')
+        gallery.className = 'cat-message-images'
+        gallery.innerHTML = imgs.map(function (im) {
+          const u = catEsc(im && im.url)
+          return '<a href="' + u + '" target="_blank" rel="noopener"><img src="' + u + '" alt="钉钉图片" loading="lazy"></a>'
+        }).join('')
+        message.appendChild(gallery)
+      }
       if (withAnalyze) {
         const btn = document.createElement('button')
         btn.type = 'button'

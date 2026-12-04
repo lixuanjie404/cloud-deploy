@@ -48,10 +48,12 @@
   .meta span { color: #8a948e; font-size: 11px; }
   .meta b { color: #3f4a44; font-weight: 600; word-break: break-all; }
   body.dark .meta b { color: #d6dcd8; }
-  .tabs { display: flex; gap: 6px; margin: 8px 0 6px; }
+  .tabs { display: flex; gap: 6px; margin: 8px 0 6px; align-items: center; }
   .tabs button { font-family: inherit; font-size: 11px; padding: 4px 10px; border: 1px solid #d9ded8; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
   .tabs button.on { border-color: #d2453a; color: #d2453a; }
   body.dark .tabs button.on { border-color: #ff9a86; color: #ff9a86; }
+  .tabs .copy-req { margin-left: auto; border-color: #d2453a; color: #d2453a; }
+  body.dark .tabs .copy-req { border-color: #ff9a86; color: #ff9a86; }
   .pane { margin: 0; padding: 10px; min-height: 220px; max-height: calc(100vh - 220px); overflow: auto; background: #fafbf9; border-radius: 5px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.6; }
   body.dark .pane { background: #1d211f; }
   @media (max-width: 760px) {
@@ -205,19 +207,47 @@
       '<button type="button" data-tab="req" class="on">请求（' + String(panes.req).length + ' 字）</button>' +
       '<button type="button" data-tab="resp">响应（' + String(panes.resp).length + ' 字）</button>' +
       '<button type="button" data-tab="think">思考过程（' + String(panes.think).length + ' 字）</button>' +
+      '<button type="button" class="copy-req" id="copyReqBtn">复制请求报文</button>' +
       '</div><pre class="pane" id="pane"></pre>'
     detailEl.innerHTML = html
     var pane = detailEl.querySelector('#pane')
     function show(tab) {
       pane.textContent = panes[tab] || '（空）'
-      detailEl.querySelectorAll('.tabs button').forEach(function (btn) {
+      detailEl.querySelectorAll('.tabs button[data-tab]').forEach(function (btn) {
         btn.classList.toggle('on', btn.getAttribute('data-tab') === tab)
       })
     }
-    detailEl.querySelectorAll('.tabs button').forEach(function (btn) {
+    detailEl.querySelectorAll('.tabs button[data-tab]').forEach(function (btn) {
       btn.addEventListener('click', function () { show(btn.getAttribute('data-tab')) })
     })
+    detailEl.querySelector('#copyReqBtn').addEventListener('click', function () {
+      copyText(panes.req, this)
+    })
     show('req')
+  }
+
+  // 一键复制：优先 Clipboard API（需 HTTPS/localhost），否则降级到隐藏 textarea + execCommand
+  function copyText(text, btn) {
+    var original = '复制请求报文'
+    function feedback(ok) {
+      btn.textContent = ok ? '已复制' : '复制失败，请手动选择'
+      setTimeout(function () { btn.textContent = original }, 1800)
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { feedback(true) }, function () { feedback(false) })
+      return
+    }
+    var ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    document.body.appendChild(ta)
+    ta.select()
+    var ok = false
+    try { ok = document.execCommand('copy') } catch (e) { ok = false }
+    document.body.removeChild(ta)
+    feedback(ok)
   }
 
   document.getElementById('refreshBtn').addEventListener('click', function () { load(true) })

@@ -56,6 +56,27 @@ async function readDingtalk(env, limit, offset, days, q) {
     )
     const hasMore = rows.length > limit
     if (hasMore) rows.pop()
+
+    // 图片只取元数据与访问路径，不把 BLOB 塞进事件列表
+    const imagesByMessage = {}
+    const ids = rows.map((r) => r.message_id).filter(Boolean)
+    if (ids.length) {
+      const [imgRows] = await conn.query(
+        'SELECT message_id, media_id, mime_type, size_bytes FROM dingtalk_message_image WHERE message_id IN (?)',
+        [ids],
+      )
+      for (const r of imgRows) {
+        const list = imagesByMessage[r.message_id] || (imagesByMessage[r.message_id] = [])
+        list.push({
+          mediaId: String(r.media_id || ''),
+          mimeType: String(r.mime_type || ''),
+          sizeBytes: Number(r.size_bytes) || 0,
+          url: '/api/catalyst/image?message_id=' + encodeURIComponent(r.message_id) +
+            '&media_id=' + encodeURIComponent(r.media_id),
+        })
+      }
+    }
+
     const events = rows.map((r, i) => ({
       id: r.message_id || ('dt-' + i),
       source: '钉钉群',
@@ -64,10 +85,48 @@ async function readDingtalk(env, limit, offset, days, q) {
       time: String(r.create_time || ''),
       sender: String(r.sender || ''),
       url: '',
+      images: imagesByMessage[r.message_id] || [],
     }))
     return { events, hasMore, nextOffset: offset + events.length }
   } finally {
     try { await conn.end() } catch { /* 忽略 */ }
+  }
+}
+
+/** 钉钉图片：GET /api/catalyst/image?message_id=<>&media_id=<>，从 MySQL BLOB 出图 */
+export async function handleImage(request, env, url) {
+  if (request.method !== 'GET') return json({ ok: false, error: '仅支持 GET' }, 405)
+  const messageId = (url.searchParams.get('message_id') || '').trim().slice(0, 64)
+  const mediaId = (url.searchParams.get('media_id') || '').trim().slice(0, 128)
+  if (!messageId || !mediaId) return json({ ok: false, error: '缺少 message_id 或 media_id' }, 400)
+
+  const opts = connectionOptions(env)
+  if (!opts) return json({ ok: false, error: '未配置数据库连接' }, 503)
+  let conn
+  try {
+    conn = await createConnection(opts)
+    const [rows] = await conn.query(
+      'SELECT image, mime_type, size_bytes FROM dingtalk_message_image WHERE message_id=? AND media_id=? LIMIT 1',
+      [messageId, mediaId],
+    )
+    if (!rows.length) return json({ ok: false, error: '图片不存在' }, 404)
+    const row = rows[0]
+    const bytes = row.image instanceof Uint8Array ? row.image : new Uint8Array(row.image || [])
+    if (!bytes.length || bytes.length > 5 * 1024 * 1024) return json({ ok: false, error: '图片数据异常' }, 500)
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'Content-Type': String(row.mime_type || 'image/jpeg'),
+        'Content-Length': String(bytes.length),
+        'Cache-Control': 'public, max-age=86400',
+        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
+  } catch (err) {
+    return json({ ok: false, error: String(err.message || err).slice(0, 300) }, 500)
+  } finally {
+    if (conn) { try { await conn.end() } catch { /* 忽略 */ } }
   }
 }
 

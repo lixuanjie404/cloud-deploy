@@ -1,13 +1,28 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import fs from 'node:fs'
+import path from 'node:path'
 import { DWS_ENTRY, GROUP_NAME, xinhuaSettings } from './config.mjs'
+import { PROJECT_ROOT } from '../config-files.mjs'
 
 const execFileAsync = promisify(execFile)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+const MIME_BY_EXT = {
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+}
+
+// dws 的 --output-dir 必须是其工作目录内的相对路径；同步脚本从仓库根启动
+const RESOURCE_DIR = '.tmp/dingtalk-resources'
+
+function resolveResourcePath(localPath) {
+  return path.isAbsolute(localPath) ? localPath : path.resolve(PROJECT_ROOT, localPath)
+}
+
 // ---------- 钉钉群（dws CLI） ----------
 
-export async function fetchDingTalk({ days = 1, maxItems = 200 } = {}) {
+export async function fetchDingTalk({ days = 1, maxItems = 200, downloadResources = false } = {}) {
   const start = new Date(Date.now() - Math.max(1, days) * 86400000).toISOString().slice(0, 10)
   const args = [
     DWS_ENTRY, 'chat', '+chat-messages',
@@ -19,6 +34,10 @@ export async function fetchDingTalk({ days = 1, maxItems = 200 } = {}) {
     '--max-items', String(maxItems),
     '--format', 'json',
   ]
+  if (downloadResources) {
+    fs.mkdirSync(path.resolve(PROJECT_ROOT, RESOURCE_DIR), { recursive: true })
+    args.push('--download-resources', '--output-dir', RESOURCE_DIR)
+  }
   try {
     const { stdout } = await execFileAsync(process.execPath, args, {
       maxBuffer: 12 * 1024 * 1024,
@@ -27,6 +46,27 @@ export async function fetchDingTalk({ days = 1, maxItems = 200 } = {}) {
     })
     const data = JSON.parse(stdout)
     const messages = Array.isArray(data.messages) ? data.messages : []
+
+    // dws 资源下载 ledger：按 messageId 归集，供每条消息挂 images[]
+    const imagesByMessage = new Map()
+    const ledger = data.resourceDownloads || {}
+    if (ledger.failedCount > 0) {
+      console.warn(`[sources] 钉钉资源下载：${ledger.failedCount} 项失败（不影响文本同步）`)
+    }
+    for (const dl of Array.isArray(ledger.downloads) ? ledger.downloads : []) {
+      if (!dl.messageId || !dl.localPath) continue
+      const ext = path.extname(dl.localPath).toLowerCase()
+      const item = {
+        mediaId: String(dl.resourceId || ''),
+        localPath: resolveResourcePath(dl.localPath),
+        mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+        sizeBytes: Number(dl.sizeBytes) || 0,
+      }
+      const list = imagesByMessage.get(dl.messageId) || []
+      list.push(item)
+      imagesByMessage.set(dl.messageId, list)
+    }
+
     return messages.map((m, i) => ({
       id: m.messageId || m.id || `dt-${i}`,
       source: '钉钉群',
@@ -35,7 +75,8 @@ export async function fetchDingTalk({ days = 1, maxItems = 200 } = {}) {
       time: m.createTime || m.createAt || m.createdAt || m.time || '',
       sender: m.senderName || m.sender || '',
       url: '',
-    })).filter((e) => e.content)
+      images: imagesByMessage.get(m.messageId) || [],
+    })).filter((e) => e.content || e.images.length)
   } catch (err) {
     // execFile 的 err.message 只有 "Command failed: <命令>"，真实原因在 stderr。
     // 完整打印，避免把「命令执行失败」误当成「无新消息」。

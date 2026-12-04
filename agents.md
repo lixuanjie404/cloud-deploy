@@ -48,9 +48,9 @@
 
 ```bash
 # Cloudflare Workers 开发（默认）
-npm run dev      # 启动 wrangler 开发服务器（单端口 8787，含全部催化推演功能）
+npm run dev      # 启动 wrangler 开发服务器（单端口 8787，含全部催化推演功能；后台自动检查钉钉同步，6 小时节流，失败只告警）
 npm run deploy   # 部署到 Cloudflare Workers（单端口/域名）
-npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 dws CLI，幂等）
+npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 dws CLI，幂等；不受启动节流限制）
 
 ```
 

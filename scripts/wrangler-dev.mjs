@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config-files.mjs'
 import { dbConfig } from './config.mjs'
+import { kick as kickDingtalkSync } from './sync-launcher.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BINDING = 'HYPERDRIVE'
@@ -120,6 +121,9 @@ if (!args.includes('--remote') && proxy && hasGroq && groqBase.startsWith('https
   args.push('--var', `LLM_GROQ_BASE:${groqProxy.url}`)
   console.log(`[dev] 检测到 HTTP(S)_PROXY，Groq 请求将通过本地代理桥接：${groqProxy.url}`)
 }
+
+// 后台检查钉钉同步（非阻塞，失败只告警；仅本地 dev 生效，不影响 deploy）
+kickDingtalkSync()
 
 const child = spawn(process.execPath, [wranglerBin, 'dev', ...args], {
   cwd: root,

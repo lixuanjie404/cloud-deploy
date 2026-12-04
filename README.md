@@ -45,12 +45,14 @@
    ```
    `npm run dev` 会自动从 `.dev.vars` 的 MySQL 参数拼出 Hyperdrive 本地连接串，无需手填。若本机访问 Groq 需要代理，设置 `HTTP_PROXY` / `HTTPS_PROXY` 后启动即可；启动器会通过仅监听 `127.0.0.1` 的桥接服务转发 Groq 请求，生产部署不受影响。
 
+   启动时还会在后台检查钉钉同步：距上次成功同步 6 小时内跳过，否则异步拉取最近 1 天消息；失败只告警、不阻断启动，日志见 `.tmp/sync-dingtalk.log`。该行为只在本地 `dev` / `start` 生效，不影响部署与线上 Worker。
+
 5. 同步钉钉群消息到数据库（可选）：
    ```bash
    npm run sync:dingtalk             # 同步最近 1 天
    npm run sync:dingtalk -- --days 7 # 同步最近 7 天
    ```
-   按 `message_id` 去重、幂等，数据落 `dingtalk_message` 表。依赖本机 `dws` CLI（钉钉 OAuth），只能在本机运行；如需定时同步，用本机计划任务/cron 周期调用。
+   按 `message_id` 去重、幂等，数据落 `dingtalk_message` 表。依赖本机 `dws` CLI（钉钉 OAuth），只能在本机运行；如需定时同步，用本机计划任务/cron 周期调用。手动命令不受启动节流限制，可随时强制同步。
 
    > 在受限环境（如 CodeBuddy 沙箱）中运行时，dws 访问用户主目录 `.dws`（token/日志/锁）可能被拦截，报 `open ...\.dws\.data.lock: Access is denied`。脚本会输出真实错误并以非零状态退出。请在本机终端直接运行，或使用可访问该目录的执行环境。
 
@@ -211,6 +213,7 @@ scripts/            本地脚本
   deploy.mjs       推送密钥并部署
   push-vars.mjs    密钥分类推送
   wrangler-dev.mjs  本地 dev 启动器（拼 Hyperdrive 连接串）
+  sync-launcher.mjs 本地启动时非阻塞触发钉钉同步（6 小时节流）
   sync-dingtalk.mjs 钉钉群消息同步
   catalyst/         钉钉事件源工具（供 sync-dingtalk.mjs 使用）
 wrangler.jsonc      Worker 普通配置（vars / cron / hyperdrive / assets）
