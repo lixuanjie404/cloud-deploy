@@ -180,7 +180,10 @@ export async function runTask(id, env) {
     : new Promise(() => {})
   const checkCancelled = async () => {
     const t = await getTask(env, id)
-    if (!t || t.status !== 'running') throw new Error('任务已取消')
+    if (t && t.status === 'running') return
+    const err = new Error(t ? (t.status === 'cancelled' ? '任务已取消' : '任务已结束（' + t.status + '）') : '任务不存在')
+    err.code = t && t.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_GONE'
+    throw err
   }
 
   // 进度快照：步骤 / 分组思考 / 工具调用；写库节流避免逐 token 写
@@ -232,11 +235,13 @@ export async function runTask(id, env) {
         new Promise((resolve) => setTimeout(resolve, 5000)),
       ])
     }
-    let finalStatus = 'failed'
-    try {
-      const t = await getTask(env, id)
-      if (t && t.status === 'cancelled') finalStatus = 'cancelled'
-    } catch { /* 保留 failed */ }
+    let finalStatus = err && err.code === 'TASK_CANCELLED' ? 'cancelled' : 'failed'
+    if (finalStatus === 'failed') {
+      try {
+        const t = await getTask(env, id)
+        if (t && t.status === 'cancelled') finalStatus = 'cancelled'
+      } catch { /* 保留 failed */ }
+    }
     finishAnalysisProgress(progress, finalStatus)
     try {
       await setTaskStatus(env, id, finalStatus, { error: String(err.message || err).slice(0, 500), progress })

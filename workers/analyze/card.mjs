@@ -25,13 +25,17 @@ function renderTargets(targets) {
       ? '\n      核心逻辑：' + t.coreLogic.map((x) => '· ' + x).join(' ')
       : ''
     const business = t.mainBusiness ? '\n      主营业务：' + t.mainBusiness : ''
+    const predict = t.direction
+      ? '\n      方向预判：' + t.direction + '（' + (Number(t.horizonDays) || 5) + '日窗口）' +
+        (t.invalidIf ? '\n      证伪条件：' + t.invalidIf : '')
+      : ''
     const link = t.eventLinkage || {}
     const linkage = link.relation
       ? '\n      事件关联（' + (link.relationType || '未分类') + '·' + (link.strength || '弱') + '）：' + link.relation +
         (link.catalyst ? '\n      消息催化：' + link.catalyst : '') +
         (link.evidence ? '\n      关联依据：' + link.evidence : '')
       : ''
-    return head + logic + business + linkage
+    return head + logic + business + predict + linkage
   }).join('\n')
 }
 

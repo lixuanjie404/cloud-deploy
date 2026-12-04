@@ -30,6 +30,9 @@ function sampleResult(overrides = {}) {
       board: '半导体',
       coreLogic: ['先进制程受益'],
       mainBusiness: '晶圆代工',
+      direction: '利好',
+      horizonDays: 5,
+      invalidIf: '若出口管制豁免范围扩大或客户转单未落地，则该判断证伪。',
       eventLinkage: {
         relationType: '产业链传导',
         relation: '事件提升国产晶圆制造需求，公司作为代工环节承接产能。',
@@ -63,6 +66,9 @@ test('核心标的提示词包含事件来源与联网关联要求', () => {
   const messages = buildMessages(event, ['半导体'], classifyEvent(event.title), null)
   const text = messages.map((m) => m.content).join('\n')
   assert.match(text, /eventLinkage/)
+  assert.match(text, /direction/)
+  assert.match(text, /horizonDays/)
+  assert.match(text, /invalidIf/)
   assert.match(text, /search_web/)
   assert.match(text, /新华社/)
   assert.match(text, /https:\/\/example\.test\/news\/1/)
@@ -85,6 +91,9 @@ test('核心标的核验保留事件关联与消息催化', async () => {
     assert.equal(targets[0].code, '688981')
     assert.equal(targets[0].eventLinkage.relationType, '产业链传导')
     assert.match(targets[0].eventLinkage.catalyst, /产能利用率/)
+    assert.equal(targets[0].direction, '利好')
+    assert.equal(targets[0].horizonDays, 5)
+    assert.match(targets[0].invalidIf, /豁免/)
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -95,6 +104,7 @@ test('文本卡片展示核心标的的事件关联与消息催化', () => {
   const card = renderCard({ event: { title: '测试事件' }, result, candidates: [], sourceLegend: [], date: '2026-12-03' })
   assert.match(card, /事件关联（产业链传导·中）/)
   assert.match(card, /消息催化：若客户转单落地/)
+  assert.match(card, /方向预判：利好（5日窗口）/)
 })
 
 test('核心标的缺少事件关联时结构校验失败', () => {
@@ -103,6 +113,41 @@ test('核心标的缺少事件关联时结构校验失败', () => {
   const check = validateAnalysisResult(result)
   assert.equal(check.valid, false)
   assert.ok(check.errors.some((message) => message.includes('eventLinkage')))
+})
+
+test('核心标的缺少方向预判时结构校验失败', () => {
+  const result = sampleResult()
+  delete result.coreTargets[0].direction
+  delete result.coreTargets[0].horizonDays
+  delete result.coreTargets[0].invalidIf
+  const check = validateAnalysisResult(result)
+  assert.equal(check.valid, false)
+  assert.ok(check.errors.some((message) => message.includes('coreTargets.direction')))
+  assert.ok(check.errors.some((message) => message.includes('coreTargets.horizonDays')))
+  assert.ok(check.errors.some((message) => message.includes('coreTargets.invalidIf')))
+})
+
+test('核心标的缺失方向预判时归一化为中性 5 日窗口', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('searchapi.eastmoney.com')) {
+      return Response.json({ QuotationCodeTable: { Data: [{ Code: '688981', Name: '中芯国际', SecurityTypeName: '科创板' }] } })
+    }
+    if (target.includes('datacenter.eastmoney.com')) {
+      return Response.json({ result: { data: [{ ORG_PROFILE: '晶圆代工' }] } })
+    }
+    throw new Error('unexpected fetch ' + target)
+  }
+  try {
+    const raw = sampleResult().coreTargets.map((t) => ({ ...t, direction: undefined, horizonDays: undefined, invalidIf: undefined }))
+    const targets = await resolveCoreTargets(raw)
+    assert.equal(targets[0].direction, '中性')
+    assert.equal(targets[0].horizonDays, 5)
+    assert.equal(targets[0].invalidIf, '')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test('质量指标能识别错误分类、遗漏标的和伪造来源', () => {

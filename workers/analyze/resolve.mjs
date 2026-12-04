@@ -145,11 +145,22 @@ function eventLinkage(value) {
   }
 }
 
+const DIRECTIONS = new Set(['利好', '利空', '中性'])
+const HORIZONS = new Set([1, 3, 5, 10])
+function prediction(target) {
+  const horizon = Number(target && target.horizonDays)
+  return {
+    direction: DIRECTIONS.has(target && target.direction) ? target.direction : '中性',
+    horizonDays: HORIZONS.has(horizon) ? horizon : 5,
+    invalidIf: String((target && target.invalidIf) || '').slice(0, 160),
+  }
+}
+
 /**
  * 核心标的的确定性核验：LLM 只给名称/逻辑/主营，代码一律由东财 suggest 重新确认。
  * 同时拉取东财 F10 主营简介作为「主营业务说明」的权威补充。
  * @param {Array} targets LLM coreTargets
- * @returns {Promise<Array<{name,code,title,board,coreLogic,mainBusiness,profile,eventLinkage}>>}
+ * @returns {Promise<Array<{name,code,title,board,coreLogic,mainBusiness,profile,eventLinkage,direction,horizonDays,invalidIf}>>}
  */
 export async function resolveCoreTargets(targets) {
   const list = (Array.isArray(targets) ? targets : []).slice(0, 5)
@@ -176,6 +187,7 @@ export async function resolveCoreTargets(targets) {
       coreLogic: coreLogicList(t.coreLogic),
       mainBusiness: String(t.mainBusiness || '').slice(0, 240),
       eventLinkage: eventLinkage(t.eventLinkage),
+      ...prediction(t),
       profile: String(profile || '').slice(0, 400),
     }
   })

@@ -8,6 +8,7 @@
  */
 import { createConnection } from 'mysql2/promise'
 import { connectionOptions } from '../kline.js'
+import { analysisTaskTimeoutMs } from './budget.mjs'
 
 const CREATE_SQL =
   'CREATE TABLE IF NOT EXISTS catalyst_analysis_task (' +
@@ -69,15 +70,21 @@ function parseJson(text, fallback) {
   try { return JSON.parse(text) } catch { return fallback }
 }
 
-/** 把超过 10 分钟未更新的 running 标为 failed（兜底 waitUntil 被回收导致的卡死），60s 节流 */
-async function sweepStale(conn) {
+/** 清理只在列表接口做；阈值 = max(30 分钟, 任务超时 + 10 分钟)，60s 节流 */
+const STALE_MINUTES = 30
+
+function staleMinutes(env) {
+  return Math.max(STALE_MINUTES, Math.ceil(analysisTaskTimeoutMs(env) / 60000) + 10)
+}
+
+async function sweepStale(conn, env) {
   if (Date.now() - lastSweep < 60 * 1000) return
   lastSweep = Date.now()
-  const cutoff = new Date(Date.now() + 8 * 3600 * 1000 - 10 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')
+  const cutoff = new Date(Date.now() + 8 * 3600 * 1000 - staleMinutes(env) * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ')
   const now = bjNow()
   try {
     await conn.query(
-      "UPDATE catalyst_analysis_task SET status='failed', error='任务超时（超过10分钟未更新）', finished_at=?, updated_at=? " +
+      "UPDATE catalyst_analysis_task SET status='failed', error='任务超时（超过" + staleMinutes(env) + "分钟未更新）', finished_at=?, updated_at=? " +
       "WHERE status='running' AND updated_at<?",
       [now, now, cutoff],
     )
@@ -188,10 +195,9 @@ export async function findLatestDoneTaskByEvent(env, eventKey) {
   })
 }
 
-/** 单个任务（含 request / result）；无记录返回 null */
+/** 单个任务（含 request / result）；无记录返回 null；纯读，不做超时清理 */
 export async function getTask(env, id) {
   return withTaskDb(env, async (conn) => {
-    await sweepStale(conn)
     const [rows] = await conn.query('SELECT * FROM catalyst_analysis_task WHERE id=? LIMIT 1', [id])
     if (!rows.length) return null
     const r = rows[0]
@@ -206,7 +212,7 @@ export async function getTask(env, id) {
 /** 任务列表（轻量：不含 request / result） */
 export async function listTasks(env, status, limit) {
   return withTaskDb(env, async (conn) => {
-    await sweepStale(conn)
+    await sweepStale(conn, env)
     const params = []
     let where = ''
     if (['queued', 'running', 'done', 'failed', 'cancelled'].includes(status)) {

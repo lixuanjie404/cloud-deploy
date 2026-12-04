@@ -156,12 +156,26 @@ async function main() {
         localFiles.push(img.localPath)
       }
     }
+    // BLOB 经 mysql2 转义后体积约翻倍，按累计字节 + 行数双限分批，
+    // 避免单条 INSERT 超过 MySQL max_allowed_packet 导致连接重置（ECONNRESET）
+    const MAX_BATCH_BYTES = 4 * 1024 * 1024
+    const MAX_BATCH_ROWS = 20
     let writtenImages = 0
-    for (let i = 0; i < imageRows.length; i += 100) {
-      const chunk = imageRows.slice(i, i + 100)
-      const [res] = await conn.query(IMAGE_UPSERT_SQL, [chunk])
+    let batch = []
+    let batchBytes = 0
+    const flush = async () => {
+      if (!batch.length) return
+      const [res] = await conn.query(IMAGE_UPSERT_SQL, [batch])
       writtenImages += Number(res?.affectedRows) || 0
+      batch = []
+      batchBytes = 0
     }
+    for (const row of imageRows) {
+      batch.push(row)
+      batchBytes += Number(row[3]) || 0
+      if (batchBytes >= MAX_BATCH_BYTES || batch.length >= MAX_BATCH_ROWS) await flush()
+    }
+    await flush()
     // 入库成功后清理临时文件，避免 .tmp 堆积；清理失败不影响同步结果
     for (const f of localFiles) {
       try { await fs.promises.unlink(f) } catch { /* 忽略 */ }

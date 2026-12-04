@@ -93,7 +93,11 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   }
   const check = async () => {
     ensureTimeBudget(deadline, 15000)
-    if (signal && signal.aborted) throw signal.reason || new Error('任务已取消')
+    if (signal && signal.aborted) {
+      const err = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || '任务已取消'))
+      if (!err.code) err.code = 'TASK_CANCELLED'
+      throw err
+    }
     if (typeof onCheck === 'function') await onCheck()
   }
 

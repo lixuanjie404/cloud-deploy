@@ -20,6 +20,39 @@ function resolveResourcePath(localPath) {
   return path.isAbsolute(localPath) ? localPath : path.resolve(PROJECT_ROOT, localPath)
 }
 
+/** dws ledger → 结构化消息；resourceDownloads 的失败只告警，不影响消息正文 */
+function messagesFromLedger(data) {
+  const messages = Array.isArray(data.messages) ? data.messages : []
+  const imagesByMessage = new Map()
+  const ledger = data.resourceDownloads || {}
+  if (ledger.failedCount > 0) {
+    console.warn(`[sources] 钉钉资源下载：${ledger.failedCount} 项失败（不影响文本同步）`)
+  }
+  for (const dl of Array.isArray(ledger.downloads) ? ledger.downloads : []) {
+    if (!dl.messageId || !dl.localPath) continue
+    const ext = path.extname(dl.localPath).toLowerCase()
+    const item = {
+      mediaId: String(dl.resourceId || ''),
+      localPath: resolveResourcePath(dl.localPath),
+      mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+      sizeBytes: Number(dl.sizeBytes) || 0,
+    }
+    const list = imagesByMessage.get(dl.messageId) || []
+    list.push(item)
+    imagesByMessage.set(dl.messageId, list)
+  }
+  return messages.map((m, i) => ({
+    id: m.messageId || m.id || `dt-${i}`,
+    source: '钉钉群',
+    title: String(m.subject || m.title || '').trim(),
+    content: String(m.content || m.text || m.contentSnippet || '').trim(),
+    time: m.createTime || m.createAt || m.createdAt || m.time || '',
+    sender: m.senderName || m.sender || '',
+    url: '',
+    images: imagesByMessage.get(m.messageId) || [],
+  })).filter((e) => e.content || e.images.length)
+}
+
 // ---------- 钉钉群（dws CLI） ----------
 
 export async function fetchDingTalk({ days = 1, maxItems = 200, downloadResources = false } = {}) {
@@ -35,59 +68,46 @@ export async function fetchDingTalk({ days = 1, maxItems = 200, downloadResource
     '--format', 'json',
   ]
   if (downloadResources) {
-    fs.mkdirSync(path.resolve(PROJECT_ROOT, RESOURCE_DIR), { recursive: true })
+    const dir = path.resolve(PROJECT_ROOT, RESOURCE_DIR)
+    // dws 默认拒绝覆盖已存在文件：上次失败残留的图会让本次资源下载整体失败，
+    // 进而 dws 以非零码退出、连文本同步一起丢掉。每次拉取前清空资源目录。
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(dir, { recursive: true })
     args.push('--download-resources', '--output-dir', RESOURCE_DIR)
   }
+
+  let data
   try {
     const { stdout } = await execFileAsync(process.execPath, args, {
       maxBuffer: 12 * 1024 * 1024,
       timeout: 180000,
       windowsHide: true,
     })
-    const data = JSON.parse(stdout)
-    const messages = Array.isArray(data.messages) ? data.messages : []
-
-    // dws 资源下载 ledger：按 messageId 归集，供每条消息挂 images[]
-    const imagesByMessage = new Map()
-    const ledger = data.resourceDownloads || {}
-    if (ledger.failedCount > 0) {
-      console.warn(`[sources] 钉钉资源下载：${ledger.failedCount} 项失败（不影响文本同步）`)
-    }
-    for (const dl of Array.isArray(ledger.downloads) ? ledger.downloads : []) {
-      if (!dl.messageId || !dl.localPath) continue
-      const ext = path.extname(dl.localPath).toLowerCase()
-      const item = {
-        mediaId: String(dl.resourceId || ''),
-        localPath: resolveResourcePath(dl.localPath),
-        mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
-        sizeBytes: Number(dl.sizeBytes) || 0,
-      }
-      const list = imagesByMessage.get(dl.messageId) || []
-      list.push(item)
-      imagesByMessage.set(dl.messageId, list)
-    }
-
-    return messages.map((m, i) => ({
-      id: m.messageId || m.id || `dt-${i}`,
-      source: '钉钉群',
-      title: String(m.subject || m.title || '').trim(),
-      content: String(m.content || m.text || m.contentSnippet || '').trim(),
-      time: m.createTime || m.createAt || m.createdAt || m.time || '',
-      sender: m.senderName || m.sender || '',
-      url: '',
-      images: imagesByMessage.get(m.messageId) || [],
-    })).filter((e) => e.content || e.images.length)
+    data = JSON.parse(stdout)
   } catch (err) {
-    // execFile 的 err.message 只有 "Command failed: <命令>"，真实原因在 stderr。
-    // 完整打印，避免把「命令执行失败」误当成「无新消息」。
-    const stderr = String(err.stderr || '').trim()
-    const detail = stderr || String(err.message || err)
-    console.error(`[sources] 钉钉群读取失败（dws CLI 执行失败）: ${detail.slice(0, 1500)}`)
-    if (/Access is denied|EPERM|EACCES|\.dws/i.test(detail)) {
-      console.error('[sources] 提示：dws 需要访问用户主目录的 .dws（token/日志/锁）。在受限环境（如 CodeBuddy 沙箱）中会被拦截，请在本机终端直接运行，或以绕过沙箱的方式执行。')
+    // dws 资源下载部分失败（文件已存在 / 网络错误）时仍会把完整 ledger 写到 stdout，
+    // 但退出码非零导致 execFile reject。只要 stdout 是合法 ledger 就继续同步文本，
+    // 不能因为个别图片失败丢掉全部消息。
+    const stdout = String(err.stdout || '').trim()
+    if (stdout) {
+      try {
+        const parsed = JSON.parse(stdout)
+        if (parsed && Array.isArray(parsed.messages)) data = parsed
+      } catch { /* 非合法 JSON，按真实错误处理 */ }
     }
-    throw err
+    if (!data) {
+      // execFile 的 err.message 只有 "Command failed: <命令>"，真实原因在 stderr。
+      // 完整打印，避免把「命令执行失败」误当成「无新消息」。
+      const stderr = String(err.stderr || '').trim()
+      const detail = stderr || String(err.message || err)
+      console.error(`[sources] 钉钉群读取失败（dws CLI 执行失败）: ${detail.slice(0, 1500)}`)
+      if (/Access is denied|EPERM|EACCES|\.dws/i.test(detail)) {
+        console.error('[sources] 提示：dws 需要访问用户主目录的 .dws（token/日志/锁）。在受限环境（如 CodeBuddy 沙箱）中会被拦截，请在本机终端直接运行，或以绕过沙箱的方式执行。')
+      }
+      throw err
+    }
   }
+  return messagesFromLedger(data)
 }
 
 // ---------- 新华财经 MCP ----------

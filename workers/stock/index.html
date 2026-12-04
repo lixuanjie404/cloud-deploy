@@ -4266,6 +4266,10 @@
           ? '<ul>' + t.coreLogic.map(function (x) { return '<li>' + withRefs(x, legendMap) + '</li>' }).join('') + '</ul>'
           : ''
         const business = t.mainBusiness ? '<div class="cat-online">主营业务：' + withRefs(t.mainBusiness, legendMap) + '</div>' : ''
+        const predict = t.direction
+          ? '<div class="cat-online"><b>方向预判</b>（' + catEsc(t.direction) + ' · ' + catEsc(String(Number(t.horizonDays) || 5)) + '日窗口）' +
+            (t.invalidIf ? '<div>证伪条件：' + withRefs(t.invalidIf, legendMap) + '</div>' : '') + '</div>'
+          : ''
         const link = t.eventLinkage || {}
         const linkage = link.relation
           ? '<div class="cat-online"><b>事件关联与消息催化</b>（' + catEsc(link.relationType || '未分类') + ' · ' + catEsc(link.strength || '弱') + '）' +
@@ -4274,7 +4278,7 @@
             (link.evidence ? '<div style="opacity:.75;">关联依据：' + withRefs(link.evidence, legendMap) + '</div>' : '') + '</div>'
           : ''
         const profile = t.profile ? '<div class="cat-online" style="opacity:.75;">东财F10：' + catEsc(t.profile.slice(0, 200)) + '</div>' : ''
-        return '<div class="cat-layer"><h4>' + head + '</h4>' + logicList + business + linkage + profile + '</div>'
+        return '<div class="cat-layer"><h4>' + head + '</h4>' + logicList + business + predict + linkage + profile + '</div>'
       }).join('')
       framework =
         '<div class="cat-layer"><h4>结论</h4><p style="margin:0;line-height:1.7;">' + withRefs(d.conclusion || '未给出', legendMap) + '</p></div>' +

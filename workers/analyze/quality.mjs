@@ -45,6 +45,9 @@ export function validateAnalysisResult(result) {
       if (!['直接提及', '直接业务关联', '产业链传导', '情绪联想', '无可靠关联'].includes(link.relationType)) errors.push('coreTargets.eventLinkage.relationType 无效')
       if (!['强', '中', '弱'].includes(link.strength)) errors.push('coreTargets.eventLinkage.strength 无效')
     }
+    if (!['利好', '利空', '中性'].includes(target && target.direction)) errors.push('coreTargets.direction 无效')
+    if (![1, 3, 5, 10].includes(Number(target && target.horizonDays))) errors.push('coreTargets.horizonDays 无效')
+    if (!nonEmpty(target && target.invalidIf)) errors.push('coreTargets.invalidIf 必须是非空字符串')
   }
   const boards = Array.isArray(result.boards) ? result.boards : null
   if (!boards || boards.length < 3 || boards.length > 8) errors.push('boards 必须为 3-8 个')

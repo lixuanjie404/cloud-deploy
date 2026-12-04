@@ -619,7 +619,10 @@ export async function reasonEvent(messages, env, opt = {}) {
         && ['强', '中', '弱'].includes(t.eventLinkage.strength)
         && typeof t.eventLinkage.relation === 'string' && t.eventLinkage.relation.trim()
         && typeof t.eventLinkage.catalyst === 'string' && t.eventLinkage.catalyst.trim()
-        && typeof t.eventLinkage.evidence === 'string' && t.eventLinkage.evidence.trim()),
+        && typeof t.eventLinkage.evidence === 'string' && t.eventLinkage.evidence.trim()
+        && ['利好', '利空', '中性'].includes(t.direction)
+        && [1, 3, 5, 10].includes(Number(t.horizonDays))
+        && typeof t.invalidIf === 'string' && t.invalidIf.trim()),
     onTool: opt.onTool,
     onEvent: opt.onEvent,
     providers: opt.providers,
