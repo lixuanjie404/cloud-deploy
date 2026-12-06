@@ -400,7 +400,9 @@
       }
 
       .panel-compact {
-          padding-bottom: 8px;
+          padding-bottom: 16px;
+          display: flex;
+          flex-direction: column;
       }
 
       .annual-rhythm {
@@ -1589,6 +1591,11 @@
       .wf-detail-text { font-size: 11px; color: var(--muted); line-height: 1.6; }
 
       .progress-note {
+          display: flex;
+          flex-direction: column;
+          flex: 1 1 auto;
+          width: 100%;
+          min-height: 0;
           border: 1px solid var(--timeline-border);
           border-radius: 6px;
           padding: 10px 14px;
@@ -1625,7 +1632,8 @@
           position: relative;
           overflow: hidden;
           color: var(--text);
-          height: 12.15em; /* JS 会按最长一条语录撑高，避免长句被裁 */
+          flex: 1 1 auto;
+          height: 12.15em; /* 先给确定高度，避免歌词内容把面板和网格行撑高；多余高度由 flex 撑满 */
           -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 5%, #000 95%, transparent 100%);
           mask-image: linear-gradient(180deg, transparent 0, #000 5%, #000 95%, transparent 100%);
       }
@@ -3912,20 +3920,10 @@
     })
   }
 
-  // 视口高度至少容纳最长的一条语录；否则切到长句时会被裁掉
-  function fitNoteViewport(body) {
-    if (progressNote.hasClass('is-hidden')) return
-    const em = parseFloat(getComputedStyle(progressNote[0]).fontSize) || 13
-    let tallest = 0
-    lyricsLines.forEach(function (l) { tallest = Math.max(tallest, l[0].offsetHeight) })
-    body.style.height = Math.max(12.15 * em, tallest + 16) + 'px'
-  }
-
   function centerLyric(idx, animate) {
     const line = lyricsLines[idx]
     if (!line || !line[0]) return
     const body = progressNoteBody[0]
-    fitNoteViewport(body)
     // 首/末行也要能居中：给轨道补上下留白，否则第一句永远贴顶
     const firstH = lyricsLines[0][0].offsetHeight
     const lastH = lyricsLines[lyricsLines.length - 1][0].offsetHeight
