@@ -20,6 +20,7 @@
 import { fetchDaily, fetchPool, fetchHotRank, fetchRankList, fetchName, INDEXES, indexDbCode, stockSecid } from './fetch/eastmoney.js'
 import { fetchLimitUpReasons } from './fetch/ths.js'
 import { fetchDxxThemes } from './fetch/dxx.js'
+import { getDxxToken } from './fetch/dxx-auth.js'
 import { HOT_SOURCES } from './fetch/hot.js'
 import { readDailyBarsBatch, readBarsWithNames, readHotStocks } from './store.js'
 import { diffBars, latestBarDate, dbCodeOf, scheduleBackfill } from './backfill.js'
@@ -152,7 +153,7 @@ function recentTradeDate() {
  * 辨识度不以涨停为前提：保留约 1/4 名额给未上情绪池/热榜的强势股，
  * 最终按独立性因子降序展示；标注看独立性/连板/炸板，涨停本身不再单独定性。
  * 因子：优先读 daily_bar 缓存，缺失回退现拉；名称优先 stock_list 映射。
- * themes 优先 duanxianxia 异动解析（env.DXX_TOKEN，带缓存与现拉预算），
+ * themes 优先 duanxianxia 异动解析（token 动态获取，带缓存与现拉预算），
  * 回退同花顺涨停池 reason_type；两者皆无为 null，前端回退 industry。
  * 响应级 SWR 缓存：60s内直接命中；10min内先回旧数据并后台刷新（ctx.waitUntil）
  */
@@ -304,7 +305,8 @@ async function computeCandidates(limit, date, env, ctx) {
   const specs = []
   for (const c of candidates) specs.push({ code: c.code, adjust: 'raw' })
   specs.push({ code: indexDbCode('000300'), adjust: 'idx' })
-  const dxxPromise = fetchDxxThemes(candidates.map((c) => c.code), env.DXX_TOKEN || '', date)
+  // token 动态获取：账号密码登录（进程内缓存，3 天内不重复登录）
+  const dxxPromise = getDxxToken(env).then((token) => fetchDxxThemes(candidates.map((c) => c.code), token, date))
   let tableData = new Map()
   let names = new Map()
   try {

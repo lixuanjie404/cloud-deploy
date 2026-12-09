@@ -17,6 +17,7 @@ import { fetchDaily, INDEXES, stockSecid, indexDbCode } from './fetch/eastmoney.
 import { fetchAllHot } from './fetch/hot.js'
 import { upsertDailyBars, upsertHotStocks } from './store.js'
 import { computeSectorSnapshots, saveSectorSnapshots } from './sector.js'
+import { runDailyReport, retryDailyReport } from './report/index.mjs'
 
 function listOf(raw) {
   return String(raw || '')
@@ -96,12 +97,15 @@ export async function pullSectorShareDirect(env) {
 }
 
 /**
- * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 每日日线批量落表（增量）
+ * Cron 入口：按触发器分发——每小时热榜 / 17:30 板块占比 / 18:10 收盘日报 / 19:10 日报兜底 / 每日日线批量落表（增量）
  */
 export async function scheduled(controller, env, ctx) {
   const cron = controller && controller.cron
   if (cron === '0 * * * *' || cron === 'HOT') return pullHot(env)
   if (cron === '30 9 * * 1-5' || cron === 'SECTOR') return pullSectorShare(env)
+  // 10:10 UTC = 18:10 北京：收盘日报生成并推钉钉；11:10 UTC = 19:10 北京：兜底重推 / 龙虎榜补发
+  if (cron === '10 10 * * 1-5' || cron === 'REPORT') return runDailyReport(env)
+  if (cron === '10 11 * * 1-5' || cron === 'REPORT_RETRY') return retryDailyReport(env)
 
   const started = Date.now()
   const indexes = listOf(env.INDEX_CODES)

@@ -1,14 +1,15 @@
 /**
  * duanxianxia 个股异动解析代理（Cloudflare Workers）
  *
- * 上游 GET https://x.duanxianxia.cn/req/getStockSearch/:code（Bearer token，env.DXX_TOKEN）。
+ * 上游 GET https://x.duanxianxia.cn/req/getStockSearch/:code（Bearer token）。
+ * token 由 fetch/dxx-auth.js getDxxToken(env) 动态获取（账号密码登录，JWT 约 3 天过期，不落静态变量）。
  * 响应 yidong: [{date, expound}]，expound 形如「题材1+题材2|1、要点…|2、要点…」，
  * 只取第一个「|」段（简短炒作题材描述），按 date 取最新一条。
  *
  * 免费账号有每日次数限制（403=当日额度用完）：
  * - Workers Cache 按 date+code 缓存，命中题材缓 6h、无题材缓 1h，跨请求省额度；
  * - 每次调用设现拉预算，403 即停；未覆盖的标的由调用方回退同花顺涨停解析。
- * token 约 3 天过期（JWT exp），失效需更新 .dev.vars / wrangler secret。
+ * token 过期由调用方（getDxxToken）在请求前判断并自动换新；401 表示被提前吊销，下次调用会重新登录。
  */
 
 const BASE = 'https://x.duanxianxia.cn'
@@ -55,7 +56,7 @@ export async function fetchDxxThemes(codes, token, date) {
       })
     } catch { return }
     if (res.status === 403 || res.status === 401) {
-      console.log('[dxx] getStockSearch', res.status, res.status === 401 ? 'token 失效需更新 DXX_TOKEN' : '当日免费额度用完')
+      console.log('[dxx] getStockSearch', res.status, res.status === 401 ? 'token 失效（下次调用自动重新登录）' : '当日免费额度用完')
       budget = 0
       return
     }

@@ -4,7 +4,7 @@
  *   node scripts/push-vars.mjs                 # 预览：只分类打印，不上传（默认）
  *   node scripts/push-vars.mjs --push          # 真正上传
  *   node scripts/push-vars.mjs --push --include-other    # 连「未声明的配置键」一起当 secret 推
- *   node scripts/push-vars.mjs --push --only GROQ_API_KEY,DXX_TOKEN
+ *   node scripts/push-vars.mjs --push --only GROQ_API_KEY,DXX_USERNAME
  *
  * 为什么要分类（不能无脑全推）：
  *   1. Cloudflare 同一个 Worker 不允许同名 secret 与 var 共存。wrangler.jsonc 的 vars 里
@@ -117,6 +117,8 @@ function classify(key, cfgVars) {
   if (LOCAL_PREFIXES.some((p) => key.startsWith(p)) || LOCAL_SCRIPT_KEYS.has(key)) return 'local'
   // 配置里已声明的键：线上以配置文件为准，再推同名 secret 会 10053 冲突
   if (Object.prototype.hasOwnProperty.call(cfgVars, key)) return 'var'
+  // 账号名也按凭证处理（与 DXX_PASSWORD 配套，线上走 secret，不进 wrangler.jsonc）
+  if (key === 'DXX_USERNAME') return 'secret'
   // 名字形态像凭证（*_KEY / *_TOKEN / *_SECRET / *_WEBHOOK / *_PASSWORD）→ 默认推送
   if (!KEY_ENV.test(key) && SECRET_SUFFIX.test(key)) return 'secret'
   return 'other'

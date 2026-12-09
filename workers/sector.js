@@ -23,6 +23,7 @@ import {
   fetchConceptBoards,
 } from './fetch/eastmoney.js'
 import { INDUSTRY_LEVELS } from './data/industry-levels.mjs'
+import { verifyOpsAuth } from './fetch/dxx-auth.js'
 import { connectionOptions } from './kline.js'
 
 const DAYS = 20
@@ -280,14 +281,13 @@ export async function listSectorDates(env, limit = 60) {
 }
 
 /**
- * POST /api/sector-share/refresh —— 手动触发当日快照（运维用，需 DXX_TOKEN 鉴权）
+ * POST /api/sector-share/refresh —— 手动触发当日快照（运维用，登录 token 鉴权）
  */
 export async function handleSectorRefresh(request, env, url) {
   if (request.method !== 'POST') {
     return new Response('Method Not Allowed', { status: 405 })
   }
-  const token = String(env.DXX_TOKEN || '')
-  if (!token || request.headers.get('Authorization') !== 'Bearer ' + token) {
+  if (!(await verifyOpsAuth(request, env))) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const started = Date.now()

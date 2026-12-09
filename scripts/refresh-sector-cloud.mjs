@@ -3,10 +3,11 @@
  * 本地不直接访问东财；由云端 Cloudflare 出口代拉，规避本机代理/限频问题。
  *
  * 用法：node scripts/refresh-sector-cloud.mjs
- * 需 .dev.vars 里 DXX_TOKEN 有效（与线上 secret 同一份；失效见记忆中的登录刷新方法）。
+ * 需 .dev.vars 里配置 DXX_USERNAME / DXX_PASSWORD（token 由 getDxxToken 动态登录取）。
  */
 
 import fs from 'node:fs'
+import { getDxxToken } from '../workers/fetch/dxx-auth.js'
 
 const env = {}
 for (const line of fs.readFileSync('.dev.vars', 'utf8').split(/\r?\n/)) {
@@ -16,9 +17,9 @@ for (const line of fs.readFileSync('.dev.vars', 'utf8').split(/\r?\n/)) {
   if (i < 0) continue
   env[s.slice(0, i).trim()] = s.slice(i + 1).trim().replace(/^['"]|['"]$/g, '')
 }
-const token = String(env.DXX_TOKEN || '')
+const token = await getDxxToken(env)
 if (!token) {
-  console.error('缺少 DXX_TOKEN，请先在 .dev.vars 配置')
+  console.error('取不到 duanxianxia token：请在 .dev.vars 配置 DXX_USERNAME / DXX_PASSWORD')
   process.exit(1)
 }
 

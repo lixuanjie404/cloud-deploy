@@ -12,7 +12,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const REFERER = 'https://quote.eastmoney.com/'
 const ZT_TOKEN = '7eea3edcaed734bea9cbfc24409ed989'
 
-const HEADERS = { 'User-Agent': UA, Referer: REFERER }
+export const HEADERS = { 'User-Agent': UA, Referer: REFERER }
 
 /** 6 位标的代码 → 东财 secid（6 开头沪市，其余深市） */
 export function stockSecid(code) {
@@ -436,4 +436,151 @@ export async function fetchLive() {
   } catch {
     return null
   }
+}
+
+/**
+ * 批量行情快照（push2 ulist，一次请求多只）：指数展示用
+ * @param {Array<string>} secids 如 ['1.000001','0.399001']
+ * @returns {Promise<Map<string,{name,price,chgPct,amount}>>} secid → 快照；失败返回空 Map
+ */
+export async function fetchQuoteList(secids) {
+  const map = new Map()
+  if (!Array.isArray(secids) || !secids.length) return map
+  const target = 'https://push2.eastmoney.com/api/qt/ulist.np/get' +
+    '?fltt=2&invt=2&fields=f2,f3,f6,f12,f14&secids=' + encodeURIComponent(secids.join(','))
+  try {
+    const res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return map
+    const payload = await res.json()
+    const diff = (payload && payload.data && payload.data.diff) || []
+    for (const d of diff) {
+      map.set(String(d.f12), {
+        name: d.f14 || '',
+        price: Number.isFinite(Number(d.f2)) ? Number(d.f2) : null,
+        chgPct: Number.isFinite(Number(d.f3)) ? Number(d.f3) : null,
+        amount: Number.isFinite(Number(d.f6)) ? Number(d.f6) : null,
+      })
+    }
+  } catch { /* 降级为空，调用方显示 -- */ }
+  return map
+}
+
+/**
+ * 全市场 A 股当日涨跌幅（clist 一次拉全）：涨跌家数 + 昨日涨停今日表现共用
+ * @returns {Promise<{ok:boolean, up:number, down:number, flat:number, chg:Map<string,number>}>}
+ */
+export async function fetchAllAChanges() {
+  const target = 'https://push2.eastmoney.com/api/qt/clist/get' +
+    '?pn=1&pz=6000&po=1&np=1&fltt=2&invt=2&fid=f3' +
+    '&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048' +
+    '&fields=f12,f3'
+  const out = { ok: false, up: 0, down: 0, flat: 0, chg: new Map() }
+  try {
+    const res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(15000) })
+    if (!res.ok) return out
+    const payload = await res.json()
+    const diff = (payload && payload.data && payload.data.diff) || []
+    for (const d of diff) {
+      const v = Number(d.f3)
+      if (!Number.isFinite(v)) continue
+      out.chg.set(String(d.f12), v)
+      if (v > 0) out.up++
+      else if (v < 0) out.down++
+      else out.flat++
+    }
+    out.ok = out.chg.size > 0
+  } catch { /* 降级 */ }
+  return out
+}
+
+/**
+ * 今日市场快照（与 workers/stock/market.html 同源同口径）
+ * POST duanxianxia.cn/api/getLiveByStrong，取 qxlive.series（11 指标序列）与 plates（爆发板块）。
+ * 该接口有日限额（403）：调用方须降级，不得重试轰炸。
+ * @param {'strong'|'money'} platetype 板块强度 / 主力流入
+ * @returns {Promise<{ok:boolean, series:object|null, plates:object|null, error:string}>}
+ */
+export async function fetchLiveSnapshot(platetype = 'strong') {
+  try {
+    const res = await fetch('https://duanxianxia.cn/api/getLiveByStrong', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+      body: 'platetype=' + encodeURIComponent(platetype) + '&platelist=',
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!res.ok) return { ok: false, series: null, plates: null, error: 'HTTP ' + res.status }
+    const payload = await res.json()
+    if (!payload || payload.result !== 'success') return { ok: false, series: null, plates: null, error: '接口返回异常' }
+    return { ok: true, series: (payload.qxlive && payload.qxlive.series) || null, plates: payload.plates || null, error: '' }
+  } catch (err) {
+    return { ok: false, series: null, plates: null, error: String(err.message || err) }
+  }
+}
+
+/** 连板文本 → 板数（"2连板"→2、"首板"→1、"破板"→0），无法识别返回 null */
+function parseBan(text) {
+  const s = String(text || '').trim()
+  if (s === '破板') return 0
+  const m = s.match(/(\d+)\s*连板/)
+  if (m) return Number(m[1])
+  if (s === '首板') return 1
+  return null
+}
+
+function stripTags(html) {
+  return String(html || '').replace(/<[^>]*>/g, '').trim()
+}
+
+/**
+ * 爆发板块的标的明细（duanxianxia getWebKaipanStock，返回 HTML 表格行，每板块最多 50 行）
+ * 行结构（2026-12-08 实测）：代码 ｜ 名称（末尾带「龙一/龙二/破板」标签）｜ 涨幅 ｜ N连板 ｜ 领涨次数 ｜ 金额 ｜ 实际流通 ｜ 人气
+ * @param {string} plateCode 板块 code（今日市场快照 plates 首位的 code）
+ * @param {number} limit 最多返回行数，默认 5
+ * @returns {Promise<{ok:boolean, rows:Array<{code,name,zf,ban,dragon,amountText,leadCount,pop}>, error:string}>}
+ */
+export async function fetchKaipanStockRows(plateCode, limit = 5) {
+  if (!plateCode) return { ok: false, rows: [], error: '缺少 plateCode' }
+  let html = ''
+  let lastError = ''
+  // 接口偶发返回空（页面也重试 2 次），空结果重试
+  for (let attempt = 0; attempt < 3 && !html; attempt++) {
+    try {
+      const res = await fetch('https://duanxianxia.cn/api/getWebKaipanStock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+        body: 'plateCode=' + encodeURIComponent(plateCode),
+        signal: AbortSignal.timeout(10000),
+      })
+      if (!res.ok) { lastError = 'HTTP ' + res.status; break }
+      const payload = await res.json()
+      html = (payload && payload.result) || ''
+      if (!html) lastError = '接口返回空'
+    } catch (err) {
+      lastError = String(err.message || err)
+    }
+    if (!html && attempt < 2) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+  }
+  const trs = html.match(/<tr[\s\S]*?<\/tr>/g) || []
+  const rows = []
+  for (const tr of trs) {
+    const cells = (tr.match(/<td[\s\S]*?<\/td>/g) || [])
+    if (cells.length < 4) continue
+    const code = (stripTags(cells[0]).match(/(\d{6})/) || [])[1]
+    if (!code) continue
+    const nameCell = stripTags(cells[1])
+    const dragonMatch = nameCell.match(/(龙[一二三四五六七八九十]+|破板)$/)
+    const zfText = stripTags(cells[2])
+    rows.push({
+      code,
+      name: dragonMatch ? nameCell.slice(0, -dragonMatch[0].length) : nameCell,
+      dragon: dragonMatch ? dragonMatch[0] : '',
+      zf: Number.isFinite(Number(zfText.replace('%', ''))) ? Number(zfText.replace('%', '')) : null,
+      ban: parseBan(stripTags(cells[3])),
+      leadCount: Number(stripTags(cells[4])) || null,
+      amountText: stripTags(cells[5]) || '',
+      pop: Number(stripTags(cells[7])) || null,
+    })
+    if (rows.length >= limit) break
+  }
+  return { ok: rows.length > 0, rows, error: rows.length ? '' : (lastError || '未解析到标的行') }
 }

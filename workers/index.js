@@ -18,6 +18,7 @@ import { handleAnalyze, handleAnalyzeCache } from './analyze/index.mjs'
 import { handleSubmitTask, handleListTasks, handleGetTask } from './analyze/queue.mjs'
 import { handleLlmLogs, handleLlmLogDetail } from './analyze/logs.mjs'
 import { handlePush } from './push.js'
+import { handleGetReport, handlePushReport } from './report/index.mjs'
 import { handleEvents, handleImage } from './events.js'
 import { scheduled as cronScheduled } from './cron.js'
 
@@ -66,7 +67,7 @@ export default {
     if (url.pathname === '/api/sector-share' || url.pathname === '/api/sector-share/dates') {
       return handleSectorShare(request, env, url)
     }
-    // 手动触发回补（带 DXX_TOKEN 鉴权，运维用）
+    // 手动触发回补（登录 token 鉴权，运维用）
     if (url.pathname === '/api/sector-share/refresh') {
       return handleSectorRefresh(request, env, url)
     }
@@ -106,6 +107,14 @@ export default {
     // 催化推演：AI 多阶分析（同步接口，保留兼容；命中标的后 ctx.waitUntil 异步补拉日K入库）
     if (url.pathname === '/api/analyze') {
       return handleAnalyze(request, env, ctx)
+    }
+
+    // 收盘日报：读某日 / 最新日报（只读）；手动生成或重推（登录 token 鉴权，运维用）
+    if (url.pathname === '/api/report') {
+      return handleGetReport(request, env, url)
+    }
+    if (url.pathname === '/api/report/push') {
+      return handlePushReport(request, env, url)
     }
 
     // 催化推演：钉钉群机器人推送（上云）

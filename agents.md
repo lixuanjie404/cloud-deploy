@@ -136,6 +136,29 @@ npm run dev
 图上是两市当日累计成交额曲线，虚线是上一交易日全天成交额（两市之和）；顶部三个数字为今日累计 / 昨日全天 / 按当前进度折算的预测值。
 
 
+### duanxianxia token 动态获取（2026-12-09）
+
+duanxianxia 的 token 是 JWT，签发后 **3 天过期**，且每次登录生成的字符串都不同。**不落任何静态 token 变量**（`DXX_TOKEN` 已从配置中移除），统一在运行时经 `workers/fetch/dxx-auth.js` 动态获取：
+
+- `getDxxToken(env)`：进程内缓存未过期的直接用（Worker 实例存活期内通常只登录一次），否则用 `DXX_USERNAME` / `DXX_PASSWORD` 调 `POST https://api.duanxianxia.com/req/login`（表单 `username` / `password`，响应 `data.access_token`）登录；并发调用共享同一次登录。未配凭证时返回 ''，调用方按无 token 降级。
+- `verifyOpsAuth(request, env)`：运维接口（`/api/sector-share/refresh`、`/api/report/push`）鉴权。Bearer 必须是未过期的 duanxianxia JWT，交上游 `GET api.duanxianxia.com/req/getUserInfo` 校验（篡改 / 缺失返 401），且返回的 `uid` 等于本系统账号的 `sub`，通过后缓存 10 分钟。**token 每次登录都不同，只能交上游校验，不能字符串比对。**
+- 凭证只放 `.dev.vars`（线上 `wrangler secret`）：`DXX_USERNAME` 与 `DXX_PASSWORD` 都按密钥分类，`npm run deploy` 会自动推送；口令不写进版本控制文件。改了 `.dev.vars` 后提交前执行 `npm run vars:seal`。
+- 单测：`tests/dxx-auth.test.mjs`。
+
+### 收盘日报 · 钉钉推送（现状 2026-12-08）
+
+设计见根目录《收盘日报-钉钉推送-设计.md》。每个交易日 18:10（北京）自动生成并推钉钉，19:10 兜底；**定位是当日事实汇总 + 验证清单，不做涨跌预测**。
+
+- **模块**：`workers/report/`（`collect` 并行取数与交易日判定 → `build` 纯函数组装 → `persistence` 规则层持续性指标 → `outlook` LLM 归纳与确定性核验 → `render` 钉钉 markdown → `index` 编排与 HTTP → `store` 三张表），`workers/fetch/lhb.js` 龙虎榜取数，`push.js` 抽出共用的 `sendDingTalk`。
+- **段落顺序**：今日市场快照 → 指数 → 涨跌 → 板块 → 人气榜 → 龙虎榜（热门股席位 / 其余净买）→ 明日看点 → 今日分析。
+- **今日市场快照**：与 `market.html` 同一接口 `duanxianxia.cn/api/getLiveByStrong`（11 个指标取序列最后一点、板块强度 TOP8、主力流入 TOP5）+ 首位板块标的 `getWebKaipanStock`（返回 HTML 表格行，按列解析）。该接口有日限额（403），失败只降级不重试；快照随日报落库，19:10 不重复请求。其涨停数 / 封板率与东财涨停池口径不同，日报两处各自标注来源、不互相校正。
+- **龙虎榜**：东财 datacenter `RPT_DAILYBILLBOARD_DETAILSNEW`（个股榜）与 `RPT_BILLBOARD_DAILYDETAILSBUY/SELL`（席位榜），按 `TRADE_DATE` 过滤、`pageSize=500` 分页。东财的 `EXPLAIN`「成功率」与 `D1/D5/D10` 上榜后涨幅属统计性预测字段，只存库不展示。同票多上榜理由去重保留净买额绝对值最大的一条；连续三日榜金额为三日累计，不与单日榜混排。**热门股** = `hot_stock` 四源任一在榜 ∪ 当日涨停池 ∪ 炸板池，热度分 = 来源数 + 连板加成（≥2 板 +1）。
+- **明日看点（LLM）**：输入只有规则层指标与日报摘要（不联网、不调工具），走 `chatJson` 通道链，报文落 `catalyst_llm_log`（`stage=report_outlook`）。输出每条带 `structure`（延续/分化/减弱/待观察）+ 明日验证条件 + 证伪条件；代码核验禁词、主题与观察对象必须在输入内、证据数字必须能在输入中找到（完整数值集合比对，不能用子串匹配），违规重写一次仍不过则丢弃；有效条目 <2 用规则版兜底，日报不因 LLM 失败而不发。思考型模型的 reasoning 计入输出额度，`maxTokens` 需给到 8192。
+- **表**：`daily_report`（每交易日一行，payload 含 report / outlook / indicators，`pushed_at` 记录推送状态）、`lhb_billboard`、`lhb_seat`（当日全量明细，upsert 幂等）。`DB_TABLES` 若收紧白名单需加入这三张。
+- **接口**：`GET /api/report?date=`（只读）、`POST /api/report/push?date=&force=1&push=0`（登录 token 鉴权，运维手动生成 / 重推）。
+- **本地验证的坑**：① `push2his` 忽略 `lmt`、`beg=0` 返回全历史，取近几根必须先取够再 `slice(-N)`，交易日判定要在末尾若干根里找目标日期（兼容当日 cron 与手动回补历史日）；② 本机 node 连 `push2` 的 `clist` 接口会被断连（涨跌家数、板块列表），`ulist.np/get` 正常——已做回退：涨跌家数用今日市场快照的 SZ/XD、逐标的涨幅用 `ulist` 按代码补、板块占比无快照时回退当日板块成交额；线上无此问题；③ duanxianxia 接口偶发返回空，需重试；④ 本机 MySQL 为自签证书，`catalyst_llm_log` 写入会报 `self-signed certificate`，仅影响本地日志落库。
+- **单测**：`tests/report.test.mjs`（组装 / 持续性指标 / 渲染 / 补发重建 / 核验），`npm test` 运行。
+
 ### 分时 / 日线窗口（含集合竞价）
 
 `workers/stock/index.html` 的走势详情 layer 弹窗入口：资料归档 →「日线回看」（默认日线 tab）；候选池 / AI 分析里的个股代码链接也会打开弹窗（默认分时 tab）。同一弹窗复用：输入支持 6 位代码或名称首字母/中文（走 `GET /api/suggest`，回车取首个匹配、输入时下拉候选；默认 `002242`，用 localStorage 记住上次代码与视图），在「分时·竞价」「5日分时」「日线」三个 tab 间切换，交易时段每 30 秒刷新一次。第二档字样只放在弹窗与支线 popover 内（均为交互后可见位置），运行指标面板不再保留按钮。

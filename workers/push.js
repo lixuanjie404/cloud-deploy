@@ -32,7 +32,7 @@ async function sign(secret, timestamp) {
 }
 
 /** 把纯文本卡片转成钉钉 markdown（钉钉 markdown 支持有限，做基础转换） */
-function cardToMarkdown(card, keyword) {
+function cardToMarkdown(card) {
   const lines = String(card || '').split('\n')
   const out = []
   for (const line of lines) {
@@ -43,15 +43,44 @@ function cardToMarkdown(card, keyword) {
     else if (line.trim()) out.push(line)
   }
   let text = out.join('\n')
-  if (keyword && !text.includes(keyword)) text = keyword + '\n' + text
   return text
+}
+
+/**
+ * 钉钉群机器人发送（共用出口：催化推演卡片与收盘日报都用它）
+ * 关键词模式自动前置 DINGTALK_KEYWORD；加签模式自动带 timestamp+sign。
+ * @param {object} env
+ * @param {{title:string, text:string}} msg title 为通知列表标题，text 为 markdown 正文
+ * @returns {Promise<{ok:boolean, error?:string}>}
+ */
+export async function sendDingTalk(env, msg) {
+  const webhook = env.DINGTALK_WEBHOOK
+  if (!webhook) return { ok: false, error: '未配置 DINGTALK_WEBHOOK（wrangler var）' }
+  let text = String(msg.text || '')
+  const keyword = env.DINGTALK_KEYWORD
+  if (keyword && !text.includes(keyword)) text = keyword + '\n' + text
+  let url = webhook
+  try {
+    if (env.DINGTALK_SECRET) {
+      const ts = String(Date.now())
+      const signParam = await sign(env.DINGTALK_SECRET, ts)
+      url += (url.includes('?') ? '&' : '?') + 'timestamp=' + ts + '&sign=' + signParam
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ msgtype: 'markdown', markdown: { title: msg.title || '通知', text } }),
+    })
+    const data = await res.json()
+    if (data.errcode !== 0) return { ok: false, error: '钉钉返回 ' + data.errcode + ': ' + data.errmsg }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: '推送失败：' + String(err.message || err).slice(0, 300) }
+  }
 }
 
 export async function handlePush(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: '仅支持 POST' }, 405)
-
-  const webhook = env.DINGTALK_WEBHOOK
-  if (!webhook) return json({ ok: false, error: '未配置 DINGTALK_WEBHOOK（wrangler var）' }, 503)
 
   let payload
   try {
@@ -64,29 +93,9 @@ export async function handlePush(request, env) {
   const result = payload.result || {}
   const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
   const card = result.card || renderCard({ event, result, candidates: result.candidates || [], date: today })
-  const text = cardToMarkdown(card, env.DINGTALK_KEYWORD)
+  const text = cardToMarkdown(card)
 
-  let url = webhook
-  try {
-    if (env.DINGTALK_SECRET) {
-      const ts = String(Date.now())
-      const signParam = await sign(env.DINGTALK_SECRET, ts)
-      url += (url.includes('?') ? '&' : '?') + 'timestamp=' + ts + '&sign=' + signParam
-    }
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({
-        msgtype: 'markdown',
-        markdown: { title: '催化推演', text },
-      }),
-    })
-    const data = await res.json()
-    if (data.errcode !== 0) {
-      return json({ ok: false, error: '钉钉返回 ' + data.errcode + ': ' + data.errmsg }, 502)
-    }
-    return json({ ok: true, errcode: 0 })
-  } catch (err) {
-    return json({ ok: false, error: '推送失败：' + String(err.message || err).slice(0, 300) }, 502)
-  }
+  const res = await sendDingTalk(env, { title: '催化推演', text })
+  if (!res.ok) return json({ ok: false, error: res.error }, 502)
+  return json({ ok: true, errcode: 0 })
 }

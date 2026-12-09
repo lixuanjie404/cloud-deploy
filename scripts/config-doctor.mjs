@@ -35,7 +35,7 @@ for (const key of Object.keys(dev)) {
   }
   if (key.startsWith('CATALYST_')) warnings.push(`${key} 是旧配置名，请迁移到新的 LLM / XINHUA / DWS 配置`)
   const isLocal = localPrefixes.some((prefix) => key.startsWith(prefix)) || localScriptKeys.has(key)
-  const isSecret = secretSuffix.test(key) && !key.endsWith('_KEY_ENV')
+  const isSecret = (secretSuffix.test(key) && !key.endsWith('_KEY_ENV')) || key === 'DXX_USERNAME'
   if (!isLocal && !isSecret) errors.push(`${key} 是普通配置，请移到 wrangler.jsonc`)
   if (isSecret && !dev[key]) warnings.push(`${key} 为空；对应功能可能不可用`)
 }
