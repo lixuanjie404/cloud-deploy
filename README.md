@@ -127,7 +127,7 @@ npm run vars:push -- --push --only=GROQ_API_KEY,DXX_TOKEN
 通道链配置在 `wrangler.jsonc` 的 `LLM_CHAIN`（逗号分隔的通道 ID，**顺序即优先级**；第一个失败后自动切下一个）：
 
 ```
-LLM_CHAIN=openrouter,groq,moma
+LLM_CHAIN=groq,openrouter,moma
 ```
 
 线上以 `wrangler.jsonc` 为准；本地 `wrangler dev` / node 脚本可被 `.dev.vars` 的同名键覆盖（当前本地为 `moma,openrouter,groq`）。

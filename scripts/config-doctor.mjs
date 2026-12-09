@@ -36,7 +36,7 @@ for (const key of Object.keys(dev)) {
       errors.push(`${key} 是密钥，不能同时出现在 .dev.vars 和 wrangler.jsonc（线上走 secret，请从 wrangler.jsonc 删除）`)
     } else {
       // 本地覆盖模式：同一普通配置键在两处共存时，本地 wrangler dev / node 脚本用 .dev.vars 值，
-      // 线上 deploy 用 wrangler.jsonc 值（如 LLM_CHAIN 本地 moma 优先、线上 openrouter/groq 优先）
+      // 线上 deploy 用 wrangler.jsonc 值（如 LLM_CHAIN 本地 moma 优先、线上 groq/openrouter 优先）
       warnings.push(`${key} 在 .dev.vars 中本地覆盖 wrangler.jsonc（线上以 wrangler.jsonc 为准）`)
     }
   }
