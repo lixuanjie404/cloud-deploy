@@ -6,7 +6,7 @@
  * 本文件只提供无法用简单字符串表达的能力特性：
  *   extraBody    通道专有请求体（如 thinking / max_tokens），原样合并进 body
  *   headers      自定义请求头，值里的 {timestamp} 每次请求替换为秒级 Unix 时间戳
- *   serverTools  通道服务端内置工具（如 Groq 的 browser_search），随 tools 一起下发
+ *   serverTools  通道服务端内置工具（如 GPT-OSS 的 browser_search），随 tools 一起下发
  *   minimalBody  只发 model/messages/stream
  *   noTools      跳过工具循环，按纯推演处理
  *
@@ -20,10 +20,10 @@ export const PROVIDER_TEMPLATES = {
     extraBody: { max_tokens: 16384, thinking: { type: 'enabled', budget_tokens: 4096 } },
   },
 
-  // Groq：GPT-OSS 通道；browser_search 为服务端内置工具（openai/gpt-oss-20b/120b 支持）
+  // Groq：Qwen 3.8 27B 通道。思考模式 reasoning_effort=default（Groq 该档不返回 reasoning tokens）；
+  // 工具调用需 reasoning_format=parsed。include_reasoning 与 browser_search 仅 GPT-OSS 支持，不能用。
   groq: {
-    extraBody: { reasoning_effort: 'medium', include_reasoning: true },
-    serverTools: [{ type: 'browser_search' }],
+    extraBody: { reasoning_effort: 'default', reasoning_format: 'parsed' },
   },
 
   // OpenRouter：兜底免费路由；关闭推理，避免 reasoning tokens 耗尽额度后正文为空

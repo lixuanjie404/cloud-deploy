@@ -137,7 +137,7 @@ LLM_CHAIN=openrouter,groq,moma
 ```dotenv
 LLM_GROQ_BASE=https://api.groq.com/openai/v1
 LLM_GROQ_KEY_ENV=GROQ_API_KEY          # 变量名，真实 key 走 wrangler secret / 本地 .dev.vars
-LLM_GROQ_MODELS=openai/gpt-oss-120b
+LLM_GROQ_MODELS=qwen/qwen3.8-27b
 LLM_MOMA_BASE=https://moma.cmecloud.cn/v1
 LLM_MOMA_KEY_ENV=MOVACLOUD_KEY
 LLM_MOMA_MODELS=glm-5.3
@@ -159,7 +159,7 @@ LLM_OPENROUTER_MODELS=openrouter/free
 | ID | 能力特性 |
 |---|---|
 | `moma` | 移动云深度思考，thinking 保持 enabled |
-| `groq` | 快通道；可用模型 `openai/gpt-oss-120b` |
+| `groq` | 快通道；模型 `qwen/qwen3.8-27b`，思考模式 `reasoning_effort=default`（该档不返回 reasoning tokens），联网走 `search_web` 工具（不支持 GPT-OSS 专属的 `include_reasoning` / `browser_search`） |
 | `openrouter` | 免费模型兜底 |
 
 - 能力特性（thinking 等）由代码模板固定，不暴露配置覆盖，防止误关思考能力。

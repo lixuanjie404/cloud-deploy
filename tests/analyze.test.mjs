@@ -504,7 +504,7 @@ test('思考过程按单段和总长度上限截断，并优先保留当前段',
   assert.equal(progress.reasoningSegments.at(-1).round, 10)
 })
 
-test('非流式请求携带固定温度、分阶段输出额度与 Groq 内置检索工具', async () => {
+test('非流式请求携带固定温度、分阶段输出额度与 Qwen 推理参数，不下发 GPT-OSS 专属字段', async () => {
   const originalFetch = globalThis.fetch
   const events = []
   const requests = []
@@ -539,9 +539,10 @@ test('非流式请求携带固定温度、分阶段输出额度与 Groq 内置�
     assert.equal(requests[0].stream, false)
     assert.equal(requests[0].temperature, 0.6)
     assert.equal(requests[0].max_completion_tokens, 20000)
-    assert.equal(requests[0].reasoning_effort, 'medium')
-    assert.equal(requests[0].include_reasoning, true)
-    assert.equal(requests[0].tools.some((tool) => tool.type === 'browser_search'), true)
+    assert.equal(requests[0].reasoning_effort, 'default')
+    assert.equal(requests[0].reasoning_format, 'parsed')
+    assert.equal(requests[0].include_reasoning, undefined)
+    assert.equal(requests[0].tools.some((tool) => tool.type === 'browser_search'), false)
   } finally {
     globalThis.fetch = originalFetch
   }

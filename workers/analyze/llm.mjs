@@ -280,7 +280,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     body.tools = tools
     body.tool_choice = toolChoice || 'auto'
   }
-  // 通道内置服务端工具（如 Groq 的 browser_search）：与函数工具并列，由服务端执行
+  // 通道内置服务端工具（如 GPT-OSS 的 browser_search）：与函数工具并列，由服务端执行
   if (!ch.minimalBody && tools && tools.length && Array.isArray(ch.serverTools) && ch.serverTools.length) {
     body.tools = (body.tools || []).concat(ch.serverTools)
     if (!body.tool_choice) body.tool_choice = 'auto'
