@@ -142,7 +142,7 @@ export async function runOutlook(env, input, date) {
       model = res.model
     } catch (err) {
       console.log('[report:outlook] LLM 失败，用规则版:', String(err.message || err).slice(0, 200))
-      return { ...ruleFallback(indicators, watchPool), model: '', usage, validated: false, violations: [] }
+      return { ...ruleFallback(indicators, watchPool), model: '', usage, validated: false, violations: [], llmError: String((err && err.message) || err).slice(0, 200) }
     }
 
     let checked = checkOutput(parsed, topics, watchPool, inputJson)
@@ -181,6 +181,6 @@ export async function runOutlook(env, input, date) {
       violations: checked.violations,
     }
   } catch (err) {
-    return { ...ruleFallback(indicators, watchPool), model: '', usage: {}, validated: false, fallback: true, violations: [] }
+    return { ...ruleFallback(indicators, watchPool), model: '', usage: {}, validated: false, fallback: true, violations: [], llmError: String((err && err.message) || err).slice(0, 200) }
   }
 }

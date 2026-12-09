@@ -12,6 +12,7 @@ import {
   fetchPool,
   fetchQuoteList,
   fetchAllAChanges,
+  fetchMarketBreadth,
   fetchIndustryBoards,
   fetchConceptBoards,
   stockSecid,
@@ -92,7 +93,11 @@ export async function collect(env, date) {
       settle(() => fetchAllAChanges()),
       settle(() => Promise.all([fetchPool('zt', yyyymmdd(date)), fetchPool('dt', yyyymmdd(date)), fetchPool('zb', yyyymmdd(date))])),
       settle(() => fetchPool('zt', yyyymmdd(gate.prevDate || prevTradeDateGuess(date)))),
-      settle(async () => readSectorShare(env, date) || liveSectorFallback()),
+      settle(async () => {
+        // readSectorShare 抛异常（如库不可达）不能阻断 liveSectorFallback：各自接错
+        const snap = await readSectorShare(env, date).catch(() => null)
+        return snap || liveSectorFallback()
+      }),
       settle(() => readHotStocks(env)),
       settle(() => fetchBillboard(date)),
       settle(() => fetchSeats(date)),
@@ -103,8 +108,23 @@ export async function collect(env, date) {
 
   const [quotes, breadth, pools, poolsPrev, sectors, hot, lhb, seats, snapshot, events] = rest
 
-  // 涨跌家数回退：clist 不可达时用今日市场快照的 SZ/XD（duanxianxia 口径，渲染时标注来源）
+  // 涨跌家数回退链：clist 被截断/不可达 → 指数快照 f104/f105/f106（东财沪深两市场合计）
+  // → duanxianxia 快照 SZ/XD（渲染时标注来源）
   let breadthOut = breadth || { ok: false, error: '未取数' }
+  if (!breadthOut.ok) {
+    const ib = await settle(() => fetchMarketBreadth())
+    if (ib && ib.ok) {
+      breadthOut = {
+        ok: true,
+        source: 'eastmoney-index',
+        up: ib.up,
+        down: ib.down,
+        flat: ib.flat,
+        chg: new Map(),
+        fallbackReason: breadthOut.error || '',
+      }
+    }
+  }
   if (!breadthOut.ok && snapshot && snapshot.ok) {
     breadthOut = breadthFromSnapshot(snapshot, breadthOut.error)
   }

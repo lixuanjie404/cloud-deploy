@@ -479,7 +479,14 @@ export async function fetchAllAChanges() {
     const res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(15000) })
     if (!res.ok) return out
     const payload = await res.json()
-    const diff = (payload && payload.data && payload.data.diff) || []
+    const data = (payload && payload.data) || {}
+    const diff = data.diff || []
+    // 东财 clist 已把单页 pz 截断到 100（2026-12 实测 pz=6000 时 total=5935 只回涨幅头部 100 条）。
+    // 全市场需 ~60 页，超 Workers 子请求预算 → 页不完整时整体作废：
+    // 涨跌家数走 fetchMarketBreadth / duanxianxia 快照回退，逐标的涨幅走 ulist 按昨日涨停池补。
+    // 若截断前 diff.length >= total（接口恢复），维持原一次拉全口径。
+    const total = Number(data.total) || 0
+    if (total > diff.length) return out
     for (const d of diff) {
       const v = Number(d.f3)
       if (!Number.isFinite(v)) continue
@@ -489,6 +496,35 @@ export async function fetchAllAChanges() {
       else out.flat++
     }
     out.ok = out.chg.size > 0
+  } catch { /* 降级 */ }
+  return out
+}
+
+/**
+ * 涨跌家数（沪深两市场合计）：指数实时快照 f104(涨)/f105(跌)/f106(平)，一次子请求。
+ * clist 单页 pz 截断后全市场涨跌家数不可用时的兜底；口径不含北交所（clist 全市场口径含），
+ * 渲染侧按来源标注。2026-12-09 实测：上证 519/1798/41，深证 490/2388/63。
+ * @returns {Promise<{ok:boolean, up:number, down:number, flat:number}>}
+ */
+export async function fetchMarketBreadth() {
+  const out = { ok: false, up: 0, down: 0, flat: 0 }
+  const target = 'https://push2.eastmoney.com/api/qt/ulist.np/get' +
+    '?fltt=2&invt=2&fields=f12,f104,f105,f106&secids=1.000001,0.399001'
+  try {
+    const res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return out
+    const payload = await res.json()
+    const diff = (payload && payload.data && payload.data.diff) || []
+    let any = false
+    for (const d of diff) {
+      const up = Number(d.f104)
+      const down = Number(d.f105)
+      const flat = Number(d.f106)
+      if (Number.isFinite(up)) { out.up += up; any = true }
+      if (Number.isFinite(down)) out.down += down
+      if (Number.isFinite(flat)) out.flat += flat
+    }
+    out.ok = any
   } catch { /* 降级 */ }
   return out
 }

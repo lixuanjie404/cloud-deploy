@@ -157,6 +157,7 @@ duanxianxia 的 token 是 JWT，签发后 **3 天过期**，且每次登录生�
 - **表**：`daily_report`（每交易日一行，payload 含 report / outlook / indicators，`pushed_at` 记录推送状态）、`lhb_billboard`、`lhb_seat`（当日全量明细，upsert 幂等）。`DB_TABLES` 若收紧白名单需加入这三张。
 - **接口**：`GET /api/report?date=`（只读）、`POST /api/report/push?date=&force=1&push=0`（登录 token 鉴权，运维手动生成 / 重推）。
 - **本地验证的坑**：① `push2his` 忽略 `lmt`、`beg=0` 返回全历史，取近几根必须先取够再 `slice(-N)`，交易日判定要在末尾若干根里找目标日期（兼容当日 cron 与手动回补历史日）；② 本机 node 连 `push2` 的 `clist` 接口会被断连（涨跌家数、板块列表），`ulist.np/get` 正常——已做回退：涨跌家数用今日市场快照的 SZ/XD、逐标的涨幅用 `ulist` 按代码补、板块占比无快照时回退当日板块成交额；线上无此问题；③ duanxianxia 接口偶发返回空，需重试；④ 本机 MySQL 为自签证书，`catalyst_llm_log` 写入会报 `self-signed certificate`，仅影响本地日志落库。
+- **涨跌家数与 clist pz 截断（2026-12-09）**：东财 `clist` 已把单页 `pz` 截断到 100（实测 `pz=6000` 时 `total=5935` 只回涨幅降序头部 100 条），`fetchAllAChanges` 一次拉全不再可行——不完整时整体返回 `ok:false` 且 `chg` 置空，严禁拿头部 100 条当全市场（曾产出「上涨 100/下跌 0」且污染「昨日涨停今日表现」）。回退链：clist 完整 → `fetchMarketBreadth()`（指数快照 `ulist.np/get` 带 `f104/f105/f106`，沪深两市场合计、不含北交所）→ duanxianxia 快照 SZ/XD。另：collect 里 `readSectorShare` 抛异常不能阻断 `liveSectorFallback`，各自接错。`analyze/mapping.mjs` 的 `fetchMainFlow`（`pz=6000`）同样被截断，只拿到主力净流入头部 100 条，催化推演的板块资金确认偏多头侧，待后续改造（按板块 `fs=b:BKxxx&fid=f62` 查）。
 - **单测**：`tests/report.test.mjs`（组装 / 持续性指标 / 渲染 / 补发重建 / 核验），`npm test` 运行。
 
 ### 分时 / 日线窗口（含集合竞价）
