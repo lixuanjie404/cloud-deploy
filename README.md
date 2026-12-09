@@ -127,14 +127,17 @@ npm run vars:push -- --push --only=GROQ_API_KEY,DXX_TOKEN
 通道链配置在 `wrangler.jsonc` 的 `LLM_CHAIN`（逗号分隔的通道 ID，**顺序即优先级**；第一个失败后自动切下一个）：
 
 ```
-LLM_CHAIN=openrouter,groq,moma
+LLM_CHAIN=teleai,openrouter,groq,moma
 ```
 
-线上以 `wrangler.jsonc` 为准；本地 `wrangler dev` / node 脚本可被 `.dev.vars` 的同名键覆盖（当前本地为 `moma,openrouter,groq`）。
+线上以 `wrangler.jsonc` 为准；本地 `wrangler dev` / node 脚本可被 `.dev.vars` 的同名键覆盖（当前本地为 `teleai,moma,openrouter,groq`）。
 
 每个通道的 **URL / 密钥变量名 / 模型必须显式配置**，缺少任一项即跳过该通道：
 
 ```dotenv
+LLM_TELEAI_BASE=https://api-maas.teleai.com.cn/v1
+LLM_TELEAI_KEY_ENV=TELEAI_API_KEY
+LLM_TELEAI_MODELS=Xing4.1-Preview
 LLM_GROQ_BASE=https://api.groq.com/openai/v1
 LLM_GROQ_KEY_ENV=GROQ_API_KEY          # 变量名，真实 key 走 wrangler secret / 本地 .dev.vars
 LLM_GROQ_MODELS=openai/gpt-oss-120b
@@ -158,6 +161,7 @@ LLM_OPENROUTER_MODELS=openrouter/free
 
 | ID | 能力特性 |
 |---|---|
+| `teleai` | 天翼云星辰 Xing4.1-Preview，默认开启深度思考（reasoning_content），不支持 `reasoning_effort` |
 | `moma` | 移动云深度思考，thinking 保持 enabled |
 | `groq` | 快通道；可用模型 `openai/gpt-oss-120b` |
 | `openrouter` | 免费模型兜底 |
