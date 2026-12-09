@@ -15,7 +15,7 @@ import { handleSuggestRequest } from './suggest.js'
 import { handleFeatRequest } from './feat.js'
 import { handleSectorShare, handleSectorRefresh } from './sector.js'
 import { handleAnalyze, handleAnalyzeCache } from './analyze/index.mjs'
-import { handleSubmitTask, handleListTasks, handleGetTask } from './analyze/queue.mjs'
+import { handleSubmitTask, handleListTasks, handleGetTask, runTaskFromQueue } from './analyze/queue.mjs'
 import { handleLlmLogs, handleLlmLogDetail } from './analyze/logs.mjs'
 import { handlePush } from './push.js'
 import { handleGetReport, handlePushReport } from './report/index.mjs'
@@ -33,6 +33,11 @@ export default {
   // 定时批量拉取日线落表；读接口只读，催化分析异步补拉除外
   async scheduled (controller, env, ctx) {
     return cronScheduled(controller, env, ctx)
+  },
+
+  /** Queue consumer: 执行催化分析任务（不受 ctx.waitUntil 时间限制） */
+  async queue (batch, env) {
+    return runTaskFromQueue(batch, env)
   },
 
   async fetch (request, env, ctx) {
@@ -97,6 +102,15 @@ export default {
     }
     if (url.pathname.startsWith('/api/analyze/tasks/')) {
       return handleGetTask(request, env, decodeURIComponent(url.pathname.slice('/api/analyze/tasks/'.length)))
+    }
+
+    // 调试：检查 Queue binding
+    if (url.pathname === '/api/debug/bindings') {
+      return Response.json({
+        hasQueue: !!env.catalyst_analysis_queue,
+        queueType: typeof env.catalyst_analysis_queue,
+        hasHyperdrive: !!env.HYPERDRIVE,
+      })
     }
 
     // 催化推演：只读分析缓存查询（点击事件源时命中即展示历史结果，不触发分析）

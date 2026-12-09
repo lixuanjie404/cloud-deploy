@@ -4476,7 +4476,7 @@
     if (failures.length) {
       html += '<div class="cat-request-list">' + failures.map(function (failure, index) {
         const meta = [
-          'LLM 超时请求 #' + (index + 1),
+          'LLM 失败请求 #' + (index + 1),
           catStageLabel(failure.stage),
           failure.model || '',
           '通道 ' + (failure.channelIndex || 0) + ' / 尝试 ' + (failure.attempt || 0) + ' / 轮次 ' + (Number(failure.round || 0) + 1),
@@ -4488,7 +4488,7 @@
           '<button type="button" class="cat-copy-request" data-request-index="' + index + '">复制可复现报文</button></div></details>'
       }).join('') + '</div>'
     } else {
-      html += '<div class="cat-empty">本次失败没有记录到 LLM 超时请求报文</div>'
+      html += '<div class="cat-empty">本次失败没有记录到 LLM 请求报文</div>'
     }
     detail.innerHTML = html + '</div>'
     detail.querySelectorAll('.cat-copy-request').forEach(function (button) {
@@ -4710,6 +4710,12 @@
       body: JSON.stringify({ event: catCurrent, refresh: !!refresh })
     }).then(function (d) {
       if (seq !== catAnalyzeSeq) return
+      if (d.ok === false) {
+        catBusy = false
+        renderCatFailure({ error: d.error, model: d.model, llmFailures: d.llmFailures, progress: null })
+        document.getElementById('catReanalyze').disabled = !catResult
+        return
+      }
       if (d.status === 'done' && d.result) {
         catBusy = false
         catResult = d.result

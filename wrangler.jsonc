@@ -49,7 +49,6 @@
 		/**
 		 * LLM 通道链：逗号分隔的通道 ID，顺序即优先级；第一个失败后自动切下一个。
 		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
-		 *   teleai     —— 天翼云星辰 Xing4.1-Preview（默认开启深度思考，需 TELEAI_API_KEY）
 		 *   moma       —— 移动云 glm-5.3（thinking 保持 enabled，需 MOVACLOUD_KEY）
 		 *   groq       —— Groq openai/gpt-oss-120b（需 GROQ_API_KEY；已注册 browser_search 内置联网检索）
 		 *   openrouter —— OpenRouter 免费模型 openrouter/free（需 OPENROUTER_API_KEY）
@@ -59,10 +58,7 @@
 		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
 		 * 三项缺一则跳过该通道。能力特性（如 moma 的 thinking）由代码模板提供。
 		 */
-		"LLM_CHAIN": "teleai,openrouter,groq,moma",
-		"LLM_TELEAI_BASE": "https://api-maas.teleai.com.cn/v1",
-		"LLM_TELEAI_KEY_ENV": "TELEAI_API_KEY",
-		"LLM_TELEAI_MODELS": "Xing4.1-Preview",
+		"LLM_CHAIN": "openrouter,groq,moma",
 		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
 		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
 		"LLM_GROQ_MODELS": "openai/gpt-oss-120b",
@@ -75,7 +71,6 @@
 	},
 	/**
 	 * 敏感凭证走 wrangler secret（不入库），本地开发用 .dev.vars 提供同名变量：
-	 *   TELEAI_API_KEY     —— 天翼云星辰 Key（可选；LLM_CHAIN 含 teleai 时需要）
 	 *   MOVACLOUD_KEY      —— 移动云 Key（可选；LLM_CHAIN 含 moma 时需要）
 	 *   GROQ_API_KEY       —— Groq Key（可选；未设置则跳过 Groq 通道）
 	 *   OPENROUTER_API_KEY —— OpenRouter Key（可选；未设置则跳过 OpenRouter 通道）
@@ -102,7 +97,20 @@
 			"binding": "HYPERDRIVE",
 			"id": "b4cf3fc197f64ec380794d378dae75a5"
 		}
-	]
+	],
+	"queues": {
+		"producers": [
+			{
+				"queue": "catalyst-analysis",
+				"binding": "catalyst_analysis_queue"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "catalyst-analysis"
+			}
+		]
+	}
 	/**
 	 * Smart Placement
 	 * Docs: https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement

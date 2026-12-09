@@ -15,9 +15,6 @@
  */
 
 export const PROVIDER_TEMPLATES = {
-  // 天翼云星辰：Xing4.1-Preview 默认开启深度思考（reasoning_content），保持默认不关闭
-  teleai: {},
-
   // 移动云：深度思考通道，thinking 必须保持 enabled
   moma: {
     extraBody: { max_tokens: 16384, thinking: { type: 'enabled', budget_tokens: 4096 } },

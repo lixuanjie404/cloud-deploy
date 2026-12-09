@@ -180,7 +180,9 @@ export async function runTask(id, env) {
     : new Promise(() => {})
   const checkCancelled = async () => {
     const t = await getTask(env, id)
-    if (t && t.status === 'running') return
+    // Hyperdrive 读写可能存在延迟：claimTask 成功后 SELECT 可能仍读到 queued。
+    // 只有 cancelled 才是真正的取消信号；queued/running 均视为任务仍在进行。
+    if (t && (t.status === 'running' || t.status === 'queued')) return
     const err = new Error(t ? (t.status === 'cancelled' ? '任务已取消' : '任务已结束（' + t.status + '）') : '任务不存在')
     err.code = t && t.status === 'cancelled' ? 'TASK_CANCELLED' : 'TASK_GONE'
     throw err
@@ -273,7 +275,6 @@ export async function handleSubmitTask(request, env, ctx) {
   const key = eventKey(event)
   const refresh = !!(body && (body.refresh || body.force))
   const id = crypto.randomUUID()
-  // providers 含浏览器密钥，按前端承诺不落库；只保存事件与 refresh
   const snapshot = { event, refresh }
 
   if (!refresh) {
@@ -311,10 +312,23 @@ export async function handleSubmitTask(request, env, ctx) {
     return json({ ok: false, error: '任务入库失败: ' + String(err.message || err).slice(0, 200) }, 500)
   }
 
+  // 通过 Cloudflare Queue 投递任务，consumer 中执行（不受 waitUntil 时间限制）
+  console.log('[task] env.catalyst_analysis_queue =', typeof env.catalyst_analysis_queue, env.catalyst_analysis_queue ? 'exists' : 'MISSING')
+  if (env.catalyst_analysis_queue) {
+    console.log('[task] 投递到 Queue', id)
+    try {
+      await env.catalyst_analysis_queue.send(id)
+      console.log('[task] Queue send 成功', id)
+      return json({ ok: true, taskId: id, status: 'queued' })
+    } catch (err) {
+      console.warn('[task] Queue send 失败，回退 waitUntil: ' + String(err.message || err).slice(0, 160))
+    }
+  }
+  console.log('[task] 回退到 waitUntil 路径', id)
+  // 本地开发无 Queue binding：回退到 ctx.waitUntil
   if (ctx && ctx.waitUntil) {
     ctx.waitUntil(runTask(id, env))
   } else {
-    // 本地脚本 / 测试环境无 ctx：不阻塞响应，但继续后台执行
     runTask(id, env).catch((err) => console.warn('[task] 后台执行出错: ' + String(err.message || err)))
   }
   return json({ ok: true, taskId: id, status: 'queued' })
@@ -341,4 +355,15 @@ export async function handleGetTask(request, env, id) {
   } catch (err) {
     return json({ ok: false, error: String(err.message || err).slice(0, 300) }, 500)
   }
+}
+
+/** Queue consumer: 批量执行 queued 任务（Cloudflare Queue 不受 waitUntil 时间限制） */
+export async function runTaskFromQueue(batch, env) {
+  for (const msg of batch.messages) {
+    const id = String(msg.body || '')
+    if (!id) continue
+    try { await runTask(id, env) }
+    catch (err) { console.warn('[queue] 任务执行异常 ' + id + ': ' + String(err.message || err).slice(0, 160)) }
+  }
+  return batch
 }

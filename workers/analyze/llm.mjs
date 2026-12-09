@@ -421,7 +421,8 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
       httpStatus: failure.status,
       error: String(failure.message || failure),
     })
-    if (['LLM_TIMEOUT', 'TASK_DEADLINE', 'TASK_TIMEOUT'].includes(failure.code) && typeof onEvent === 'function') {
+    // 所有失败都记录到 llmFailures（不仅仅是超时），前端据此展示模型 ID 与请求报文
+    if (typeof onEvent === 'function') {
       const replayHeaders = {}
       for (const [name, value] of Object.entries(ch.headers || {})) {
         replayHeaders[name] = /timestamp/i.test(name)
@@ -434,7 +435,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
         onEvent('llm_failure_request', {
           ...traceBase,
           status: 'error',
-          code: failure.code,
+          code: failure.code || '',
           durationMs: Date.now() - t0,
           error: String(failure.message || failure),
           request: {

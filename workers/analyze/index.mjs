@@ -219,6 +219,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   } catch (err) {
     const analysisTrace = trace.finish('error', err.message || err)
     console.log('[analysis_trace]', JSON.stringify(analysisTrace))
+    err._trace = analysisTrace
     throw err
   }
 }
@@ -279,6 +280,23 @@ export async function handleAnalyze(request, env, ctx) {
     }
     return json({ ok: true, ...data, cached: false })
   } catch (err) {
-    return json({ ok: false, error: String(err.message || err).slice(0, 400) }, 500)
+    // 从 trace 中提取 LLM 调用信息，让前端展示失败时用了哪个模型
+    const llmCalls = (err._trace && Array.isArray(err._trace.llmCalls)) ? err._trace.llmCalls : []
+    const failedCalls = llmCalls.filter((c) => c.status === 'error')
+    return json({
+      ok: false,
+      error: String(err.message || err).slice(0, 400),
+      model: failedCalls.length ? (failedCalls[failedCalls.length - 1].model || '') : '',
+      llmFailures: failedCalls.map((c) => ({
+        model: c.model || '',
+        endpoint: c.endpoint || '',
+        stage: c.stage || '',
+        channelIndex: c.channelIndex || 0,
+        attempt: c.attempt || 0,
+        round: c.round || 0,
+        error: c.error || '',
+        durationMs: c.durationMs || 0,
+      })),
+    }, 500)
   }
 }
