@@ -238,7 +238,8 @@ export async function handlePushReport(request, env, url) {
     const res = date && !opt.force && !opt.noPush ? await retryDailyReport(env, opt) : await runDailyReport(env, opt)
     return Response.json({ ok: res.ok, ...res, report: undefined, outlook: undefined }, { status: res.ok ? 200 : 502 })
   } catch (err) {
-    return Response.json({ ok: false, error: String(err && err.message ? err.message : err) }, { status: 500 })
+    // 运维接口带首行栈，便于线上定位（有登录鉴权，不外泄）
+    return Response.json({ ok: false, error: String(err && err.message ? err.message : err), detail: String((err && err.stack) || err).split('\n').slice(0, 4).join(' | ').slice(0, 900) }, { status: 500 })
   }
 }
 

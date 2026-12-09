@@ -74,7 +74,18 @@ async function gateAndIndexAmounts(date) {
     const idx = sh.bars.findIndex((b) => b.date === date)
     if (idx > 0) prevDate = sh.bars[idx - 1].date
   }
-  return { tradingDay, sh: shLast, sz: szLast, prevDate }
+  return {
+    tradingDay,
+    sh: shLast,
+    sz: szLast,
+    prevDate,
+    gateError: !tradingDay
+      ? {
+        sh: (sh && sh.error) || (sh && sh.bars && sh.bars.length ? `末根 ${sh.bars[sh.bars.length - 1].date}，未找到 ${date}` : '无数据'),
+        sz: (sz && sz.error) || (sz && sz.bars && sz.bars.length ? `末根 ${sz.bars[sz.bars.length - 1].date}` : '无数据'),
+      }
+      : null,
+  }
 }
 
 /**
@@ -110,9 +121,11 @@ export async function collect(env, date) {
 
   // 涨跌家数回退链：clist 被截断/不可达 → 指数快照 f104/f105/f106（东财沪深两市场合计）
   // → duanxianxia 快照 SZ/XD（渲染时标注来源）
-  let breadthOut = breadth || { ok: false, error: '未取数' }
+  let breadthOut = breadth || { ok: false, error: '未取数', chg: new Map() }
+  let ibDebug = 'skip'
   if (!breadthOut.ok) {
     const ib = await settle(() => fetchMarketBreadth())
+    ibDebug = ib && ib.ok ? 'ok' : `fail:${(ib && ib.error) || 'no-data'}`
     if (ib && ib.ok) {
       breadthOut = {
         ok: true,
@@ -141,6 +154,9 @@ export async function collect(env, date) {
   return {
     tradeDate: date,
     tradingDay: gate.tradingDay,
+    gateError: gate.gateError,
+    breadthFrom: breadthOut.ok ? (breadthOut.source || 'eastmoney') : 'none',
+    ibDebug,
     prevDate: gate.prevDate,
     sh: gate.sh,
     sz: gate.sz,
