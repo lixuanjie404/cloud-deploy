@@ -13,6 +13,7 @@
  */
 import { eventKey, readAnalysisCache } from './cache.mjs'
 import { runPipeline } from './index.mjs'
+import { insertLlmLog } from './llmlog.mjs'
 import { insertTask, cancelByEvent, claimTask, setTaskStatus, setTaskProgress, getTask, listTasks, findActiveTaskByEvent, findLatestDoneTaskByEvent } from './taskstore.mjs'
 import { analysisTaskTimeoutMs } from './budget.mjs'
 
@@ -245,12 +246,36 @@ export async function runTask(id, env) {
       } catch { /* 保留 failed */ }
     }
     finishAnalysisProgress(progress, finalStatus)
+    const errorMessage = String((err && err.message) || err).slice(0, 500)
     try {
-      await setTaskStatus(env, id, finalStatus, { error: String(err.message || err).slice(0, 500), progress })
+      await setTaskStatus(env, id, finalStatus, { error: errorMessage, progress })
     } catch (e) {
       console.warn('[task] 写失败状态出错 ' + id + ': ' + String(e.message || e).slice(0, 160))
     }
-    console.log('[task] ' + finalStatus, id, String(err.message || err).slice(0, 160))
+    // 任务级失败（超时 / 取消检查中断 / 非 LLM 阶段异常）也要在「模型请求记录」中可见。
+    // 这些失败不经过 chatOnce，原本不会写 catalyst_llm_log，补一条 error 记录带齐原因与模型线索。
+    try {
+      const failures = Array.isArray(progress.llmFailures) ? progress.llmFailures : []
+      const lastFailure = failures.length ? failures[failures.length - 1] : null
+      const segments = Array.isArray(progress.reasoningSegments) ? progress.reasoningSegments : []
+      const lastSegment = segments.length ? segments[segments.length - 1] : null
+      const evt = task && task.request && task.request.event
+      await insertLlmLog(env, {
+        taskId: id,
+        eventKey: eventKey(evt || {}),
+        stage: 'task',
+        status: 'error',
+        model: (lastFailure && lastFailure.model) || (lastSegment && lastSegment.model) || '',
+        endpoint: (lastFailure && lastFailure.endpoint) || '',
+        finish: err && err.code ? 'task-' + err.code : 'task-failed',
+        durationMs: timeoutMs > 0 && timedOut ? timeoutMs : undefined,
+        error: (err && err.code ? '[' + err.code + '] ' : '') + errorMessage,
+        request: JSON.stringify({ event: evt ? { title: evt.title, content: String(evt.content || '').slice(0, 300) } : null, timeoutMs }),
+      })
+    } catch (e) {
+      console.warn('[task] 写失败模型请求记录出错 ' + id + ': ' + String(e.message || e).slice(0, 160))
+    }
+    console.log('[task] ' + finalStatus, id, errorMessage.slice(0, 160))
   } finally {
     if (timer) clearTimeout(timer)
     if (flushTimer) clearTimeout(flushTimer)

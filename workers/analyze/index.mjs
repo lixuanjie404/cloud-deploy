@@ -19,6 +19,7 @@ import { TOOLS, prefetchSentiment, activeTools } from './tools.mjs'
 import { pullOne } from '../cron.js'
 import { createAnalysisTrace } from './trace.mjs'
 import { ensureTimeBudget } from './budget.mjs'
+import { insertLlmLog } from './llmlog.mjs'
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -264,9 +265,9 @@ export async function handleAnalyze(request, env, ctx) {
   if (!event || !(event.title || event.content)) {
     return json({ ok: false, error: '缺少 event.title / event.content' }, 400)
   }
+  const key = eventKey(event)
 
   try {
-    const key = eventKey(event)
     if (!refresh) {
       const hit = await readAnalysisCache(env, key)
       if (hit) return json({ ok: true, ...hit.payload, cached: true, cachedAt: hit.cachedAt })
@@ -283,6 +284,20 @@ export async function handleAnalyze(request, env, ctx) {
     // 从 trace 中提取 LLM 调用信息，让前端展示失败时用了哪个模型
     const llmCalls = (err._trace && Array.isArray(err._trace.llmCalls)) ? err._trace.llmCalls : []
     const failedCalls = llmCalls.filter((c) => c.status === 'error')
+    // 同步分析失败同样写入「模型请求记录」，保证任何失败都有日志可查
+    const errMsg = String((err && err.message) || err).slice(0, 500)
+    const lastFailed = failedCalls.length ? failedCalls[failedCalls.length - 1] : null
+    const lastCall = llmCalls.length ? llmCalls[llmCalls.length - 1] : null
+    await insertLlmLog(env, {
+      eventKey: key,
+      stage: 'analyze',
+      status: 'error',
+      model: (lastFailed && lastFailed.model) || (lastCall && lastCall.model) || '',
+      endpoint: (lastFailed && lastFailed.endpoint) || '',
+      finish: err && err.code ? 'analyze-' + err.code : 'analyze-failed',
+      error: (err && err.code ? '[' + err.code + '] ' : '') + errMsg,
+      request: JSON.stringify({ event: event ? { title: event.title, content: String(event.content || '').slice(0, 300) } : null }),
+    })
     return json({
       ok: false,
       error: String(err.message || err).slice(0, 400),

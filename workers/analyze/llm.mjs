@@ -303,26 +303,30 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
   }
   let lastRequestBody = ''
   const logContext = options.logContext || {}
-  // 落库最多等 3s，数据库异常不得拖住分析
-  const recordLog = (status, extra = {}) => withTimeout(insertLlmLog(env, {
-    taskId: logContext.taskId,
-    eventKey: logContext.eventKey,
-    stage: meta.stage || 'analysis',
-    channelIndex: meta.channelIndex,
-    attempt: meta.attempt,
-    round: meta.round,
-    model: ch.model,
-    endpoint: traceBase.endpoint,
-    status,
-    httpStatus: extra.httpStatus,
-    finish: extra.finish,
-    durationMs: Date.now() - t0,
-    usage: extra.usage,
-    request: lastRequestBody,
-    response: extra.response,
-    reasoning: extra.reasoning,
-    error: extra.error,
-  }), 3000)
+  // 成功日志最多等 3s，不拖住分析；失败日志必须完整落库——
+  // 任务超时/异常时 Worker 很快结束，后台未完成的写入会被丢弃，导致「模型请求记录」看不到失败
+  const recordLog = (status, extra = {}) => {
+    const write = insertLlmLog(env, {
+      taskId: logContext.taskId,
+      eventKey: logContext.eventKey,
+      stage: meta.stage || 'analysis',
+      channelIndex: meta.channelIndex,
+      attempt: meta.attempt,
+      round: meta.round,
+      model: ch.model,
+      endpoint: traceBase.endpoint,
+      status,
+      httpStatus: extra.httpStatus,
+      finish: extra.finish,
+      durationMs: Date.now() - t0,
+      usage: extra.usage,
+      request: lastRequestBody,
+      response: extra.response,
+      reasoning: extra.reasoning,
+      error: extra.error,
+    })
+    return status === 'error' ? write : withTimeout(write, 3000)
+  }
   const fetchOnce = () => {
     const headers = { Authorization: 'Bearer ' + ch.key, 'Content-Type': 'application/json' }
     // 通道自定义头：{timestamp} 占位符在每次请求时替换为秒级 Unix 时间戳

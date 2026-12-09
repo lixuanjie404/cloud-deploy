@@ -99,7 +99,7 @@
     return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
   }
   function stageLabel(stage) {
-    return { 'main-analysis': '主分析', 'stock-disambiguation': '标的消歧' }[stage] || stage || '分析'
+    return { 'main-analysis': '主分析', 'stock-disambiguation': '标的消歧', 'task': '任务失败', 'analyze': '同步分析失败' }[stage] || stage || '分析'
   }
   function prettyJson(text) {
     if (!text) return '（空）'
