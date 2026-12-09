@@ -182,6 +182,7 @@ duanxianxia 的 token 是 JWT，签发后 **3 天过期**，且每次登录生�
 ## 配置
 
 - **统一配置入口**：普通 Worker 配置只在 `wrangler.jsonc`；密钥与本机参数只在 `.dev.vars`。`scripts/config.mjs` 供本地脚本使用，优先级：进程环境变量 > `.dev.vars` > `wrangler.jsonc` > 默认值。发布流程为 `npm run config:check` → `npm run deploy`，部署命令会自动推送密钥。详见 README。
+- **本地覆盖模式**：同一普通配置键允许同时出现在 `.dev.vars` 与 `wrangler.jsonc`（本地/线上差异化），本地 `wrangler dev` 与 node 脚本取 `.dev.vars` 值，线上 deploy 取 `wrangler.jsonc` 值；密钥键不允许共存。当前用例：`LLM_CHAIN` 本地 `moma,openrouter,groq`、线上 `openrouter,groq,moma`。
 - **`wrangler.jsonc`**: Cloudflare Workers 配置 — 使用 `workers/index.js` 作为入口，静态资源来自 `workers/stock/`，启用 Node.js 兼容性。核心展示功能纯 fetch 东财、部署即用；`hyperdrive` id 换账号时需改。
 
 ## 代码规范

@@ -31,12 +31,20 @@ if (fs.existsSync(path.join(path.dirname(PROJECT_ROOT), 'cloud-deploy.config.jso
 
 for (const key of Object.keys(dev)) {
   if (Object.prototype.hasOwnProperty.call(worker, key)) {
-    errors.push(`${key} 同时出现在 .dev.vars 和 wrangler.jsonc，请只保留在 wrangler.jsonc`)
+    const looksSecret = (secretSuffix.test(key) && !key.endsWith('_KEY_ENV')) || key === 'DXX_USERNAME'
+    if (looksSecret) {
+      errors.push(`${key} 是密钥，不能同时出现在 .dev.vars 和 wrangler.jsonc（线上走 secret，请从 wrangler.jsonc 删除）`)
+    } else {
+      // 本地覆盖模式：同一普通配置键在两处共存时，本地 wrangler dev / node 脚本用 .dev.vars 值，
+      // 线上 deploy 用 wrangler.jsonc 值（如 LLM_CHAIN 本地 moma 优先、线上 openrouter/groq 优先）
+      warnings.push(`${key} 在 .dev.vars 中本地覆盖 wrangler.jsonc（线上以 wrangler.jsonc 为准）`)
+    }
   }
   if (key.startsWith('CATALYST_')) warnings.push(`${key} 是旧配置名，请迁移到新的 LLM / XINHUA / DWS 配置`)
   const isLocal = localPrefixes.some((prefix) => key.startsWith(prefix)) || localScriptKeys.has(key)
   const isSecret = (secretSuffix.test(key) && !key.endsWith('_KEY_ENV')) || key === 'DXX_USERNAME'
-  if (!isLocal && !isSecret) errors.push(`${key} 是普通配置，请移到 wrangler.jsonc`)
+  const overridden = Object.prototype.hasOwnProperty.call(worker, key)
+  if (!isLocal && !isSecret && !overridden) errors.push(`${key} 是普通配置，请移到 wrangler.jsonc`)
   if (isSecret && !dev[key]) warnings.push(`${key} 为空；对应功能可能不可用`)
 }
 
