@@ -58,7 +58,7 @@
 		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
 		 * 三项缺一则跳过该通道。能力特性（如 moma 的 thinking）由代码模板提供。
 		 */
-		"LLM_CHAIN": "openrouter,groq,moma",
+		"LLM_CHAIN": "groq,openrouter,moma",
 		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
 		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
 		"LLM_GROQ_MODELS": "qwen/qwen3.8-27b",
