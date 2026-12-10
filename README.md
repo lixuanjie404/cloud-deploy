@@ -43,7 +43,7 @@
    ```bash
    npm run dev              # 本地站点 http://127.0.0.1:8787
    ```
-   `npm run dev` 会自动从 `.dev.vars` 的 MySQL 参数拼出 Hyperdrive 本地连接串，无需手填。若本机访问 Groq 需要代理，设置 `HTTP_PROXY` / `HTTPS_PROXY` 后启动即可；启动器会通过仅监听 `127.0.0.1` 的桥接服务转发 Groq 请求，生产部署不受影响。
+   `npm run dev` 会自动从 `.dev.vars` 的 MySQL 参数拼出 Hyperdrive 本地连接串，无需手填。本地 LLM 请求一律经启动器的桥接服务（仅监听 `127.0.0.1`）转发：`LLM_CHAIN` 里每个通道一个桥，`.dev.vars` 的 `LLM_DEV_PROXY`（如 `groq,openrouter`）列出的通道走 `HTTP_PROXY` / `HTTPS_PROXY`，其余通道显式直连；启动时会逐通道打印桥地址与模式。`LLM_DEV_BRIDGE=0` 可关闭桥接回到 workerd 直连，生产部署不受影响。
 
    启动时还会在后台检查钉钉同步：距上次成功同步 6 小时内跳过，否则异步拉取最近 1 天消息；失败只告警、不阻断启动，日志见 `.tmp/sync-dingtalk.log`。该行为只在本地 `dev` / `start` 生效，不影响部署与线上 Worker。
 

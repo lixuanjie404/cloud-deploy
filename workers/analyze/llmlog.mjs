@@ -15,6 +15,7 @@ const CREATE_SQL =
   'CREATE TABLE IF NOT EXISTS catalyst_llm_log (' +
   'id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,' +
   'task_id VARCHAR(36) NULL,' +
+  'session_id VARCHAR(36) NULL,' +
   'event_key VARCHAR(96) NULL,' +
   'stage VARCHAR(64) NULL,' +
   'channel_index SMALLINT NOT NULL DEFAULT 0,' +
@@ -35,6 +36,7 @@ const CREATE_SQL =
   'created_at DATETIME NOT NULL,' +
   'KEY ix_llm_log_event (event_key, created_at),' +
   'KEY ix_llm_log_task (task_id),' +
+  'KEY ix_llm_log_session (session_id, created_at),' +
   'KEY ix_llm_log_created (created_at)' +
   ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
 
@@ -54,7 +56,20 @@ function clip(value, max = MAX_TEXT) {
 
 function ensureTable(conn) {
   if (!tableReady) {
-    tableReady = conn.query(CREATE_SQL).catch((err) => {
+    tableReady = (async () => {
+      await conn.query(CREATE_SQL)
+      // 已存在的表补列/补索引；重复视为成功，保证线上平滑升级
+      try {
+        await conn.query('ALTER TABLE catalyst_llm_log ADD COLUMN session_id VARCHAR(36) NULL')
+      } catch (err) {
+        if (!/duplicate column/i.test(String((err && err.message) || err))) throw err
+      }
+      try {
+        await conn.query('ALTER TABLE catalyst_llm_log ADD INDEX ix_llm_log_session (session_id, created_at)')
+      } catch (err) {
+        if (!/duplicate key name|already exists/i.test(String((err && err.message) || err))) throw err
+      }
+    })().catch((err) => {
       tableReady = null
       throw err
     })
@@ -77,18 +92,19 @@ async function withLogDb(env, fn) {
 /**
  * 写入一条 LLM 调用记录。
  * @param {object} env
- * @param {object} entry { taskId,eventKey,stage,channelIndex,attempt,round,model,endpoint,status,httpStatus,finish,durationMs,usage,request,response,reasoning,error }
- * @returns {Promise<boolean>} 未配置数据库或写入失败返回 false
+ * @param {object} entry { taskId,sessionId,eventKey,stage,channelIndex,attempt,round,model,endpoint,status,httpStatus,finish,durationMs,usage,request,response,reasoning,error }
+ * @returns {Promise<number|false>} 新记录 id（供预写后 update）；未配置数据库或写入失败返回 false
  */
 export async function insertLlmLog(env, entry) {
   try {
-    await withLogDb(env, async (conn) => {
+    return await withLogDb(env, async (conn) => {
       const usage = entry.usage || {}
-      await conn.query(
-        'INSERT INTO catalyst_llm_log (task_id, event_key, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, request, response, reasoning, error, created_at) ' +
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      const [result] = await conn.query(
+        'INSERT INTO catalyst_llm_log (task_id, session_id, event_key, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, request, response, reasoning, error, created_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           String(entry.taskId || '').slice(0, 36) || null,
+          String(entry.sessionId || '').slice(0, 36) || null,
           String(entry.eventKey || '').slice(0, 96) || null,
           String(entry.stage || '').slice(0, 64) || null,
           Number(entry.channelIndex) || 0,
@@ -109,10 +125,48 @@ export async function insertLlmLog(env, entry) {
           bjNow(),
         ],
       )
+      return result.insertId
+    })
+  } catch (err) {
+    console.warn('[llm-log] 写入失败: ' + String((err && err.message) || err).slice(0, 200))
+    return false
+  }
+}
+
+/**
+ * 更新一条已预写的 pending 记录为最终状态（done / error）。
+ * 请求发出前先 insert 完整请求体，拿到响应后再 update，保证长请求被运行时掐断时仍有报文可复现。
+ * @param {number|false} id insertLlmLog 返回的 id；无效值直接跳过
+ * @returns {Promise<boolean>} 是否更新成功
+ */
+export async function updateLlmLog(env, id, patch) {
+  if (!id) return false
+  try {
+    await withLogDb(env, async (conn) => {
+      const fields = []
+      const values = []
+      const set = (column, value) => { fields.push(column + '=?'); values.push(value) }
+      if (patch.status !== undefined) set('status', String(patch.status).slice(0, 16))
+      if (patch.httpStatus !== undefined) {
+        set('http_status', patch.httpStatus != null && Number.isFinite(Number(patch.httpStatus)) ? Number(patch.httpStatus) : null)
+      }
+      if (patch.finish !== undefined) set('finish', String(patch.finish || '').slice(0, 32) || null)
+      if (patch.durationMs !== undefined) {
+        set('duration_ms', Number.isFinite(Number(patch.durationMs)) ? Math.round(Number(patch.durationMs)) : null)
+      }
+      const usage = patch.usage || {}
+      if (usage.promptTokens !== undefined) set('prompt_tokens', Number.isFinite(Number(usage.promptTokens)) ? Number(usage.promptTokens) : null)
+      if (usage.completionTokens !== undefined) set('completion_tokens', Number.isFinite(Number(usage.completionTokens)) ? Number(usage.completionTokens) : null)
+      if (patch.response !== undefined) set('response', clip(patch.response))
+      if (patch.reasoning !== undefined) set('reasoning', clip(patch.reasoning))
+      if (patch.error !== undefined) set('error', String(patch.error || '').slice(0, 500) || null)
+      if (!fields.length) return
+      values.push(Number(id))
+      await conn.query('UPDATE catalyst_llm_log SET ' + fields.join(',') + ' WHERE id=?', values)
     })
     return true
   } catch (err) {
-    console.warn('[llm-log] 写入失败: ' + String((err && err.message) || err).slice(0, 200))
+    console.warn('[llm-log] 更新失败: ' + String((err && err.message) || err).slice(0, 200))
     return false
   }
 }
@@ -125,6 +179,7 @@ function rowToLog(r) {
   const out = {
     id: Number(r.id),
     taskId: r.task_id || '',
+    sessionId: r.session_id || '',
     eventKey: r.event_key || '',
     stage: r.stage || '',
     channelIndex: Number(r.channel_index) || 0,
@@ -149,7 +204,7 @@ function rowToLog(r) {
   return out
 }
 
-const LOG_STATUSES = new Set(['done', 'error'])
+const LOG_STATUSES = new Set(['done', 'error', 'pending'])
 
 /** 请求记录列表（不含完整请求/响应正文，只带字符数），按 id 倒序 */
 export async function listLlmLogs(env, options = {}) {
@@ -160,18 +215,19 @@ export async function listLlmLogs(env, options = {}) {
   const status = String(options.status || '')
   if (LOG_STATUSES.has(status)) { where.push('status=?'); params.push(status) }
   if (options.taskId) { where.push('task_id=?'); params.push(String(options.taskId).slice(0, 36)) }
+  if (options.sessionId) { where.push('session_id=?'); params.push(String(options.sessionId).slice(0, 36)) }
   if (options.eventKey) { where.push('event_key=?'); params.push(String(options.eventKey).slice(0, 96)) }
   const q = String(options.q || '').trim()
   if (q) {
     const like = '%' + q.slice(0, 60) + '%'
-    where.push('(event_key LIKE ? OR task_id LIKE ? OR model LIKE ?)')
-    params.push(like, like, like)
+    where.push('(event_key LIKE ? OR task_id LIKE ? OR session_id LIKE ? OR model LIKE ?)')
+    params.push(like, like, like, like)
   }
   const clause = where.length ? ' WHERE ' + where.join(' AND ') : ''
   params.push(limit + 1, offset)
   return withLogDb(env, async (conn) => {
     const [rows] = await conn.query(
-      'SELECT id, task_id, event_key, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, error, created_at, ' +
+      'SELECT id, task_id, session_id, event_key, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, error, created_at, ' +
       'CHAR_LENGTH(request) AS request_chars, CHAR_LENGTH(response) AS response_chars ' +
       'FROM catalyst_llm_log' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
       params,

@@ -6,7 +6,8 @@ import { chatWithTools, normalizeProviders } from '../workers/analyze/llm.mjs'
 import { parseChain } from '../workers/analyze/providers.mjs'
 import { createAnalysisTrace } from '../workers/analyze/trace.mjs'
 import { evaluateAnalysisResult, validateAnalysisResult } from '../workers/analyze/quality.mjs'
-import { classifyEvent, buildMessages } from '../workers/analyze/templates.mjs'
+import { classifyEvent, buildMessages, withToolGuidance } from '../workers/analyze/templates.mjs'
+import { resetLedger, estimateTokens } from '../workers/analyze/ratelimit.mjs'
 import { resolveCoreTargets } from '../workers/analyze/resolve.mjs'
 import { renderCard } from '../workers/analyze/card.mjs'
 import { reusableSubmission, createAnalysisProgress, applyProgressEvent, finishAnalysisProgress, REASONING_LIMITS, analysisTaskTimeoutMs } from '../workers/analyze/queue.mjs'
@@ -629,4 +630,158 @@ test('推理 token 耗尽时错误包含 finish、正文和推理用量', async 
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+function groqTestEnv(extra = {}) {
+  return {
+    LLM_CHAIN: 'groq',
+    LLM_GROQ_BASE: 'https://api.groq.com/openai/v1',
+    LLM_GROQ_KEY_ENV: 'TEST_KEY',
+    LLM_GROQ_MODELS: 'test-model',
+    TEST_KEY: 'test-key',
+    LLM_TIMEOUT: '1000',
+    ...extra,
+  }
+}
+const boardsOk = (p) => Array.isArray(p.boards)
+
+test('Groq 通道按 TPM 与 16384 收紧 max_completion_tokens', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    return Response.json({
+      model: 'test-model',
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+      usage: { prompt_tokens: 100, completion_tokens: 10 },
+    })
+  }
+  try {
+    await chatWithTools([{ role: 'user', content: 'test' }], groqTestEnv(), {
+      isValid: boardsOk, traceMeta: { stage: 'main-analysis' },
+    })
+    const promptTokens = estimateTokens(JSON.stringify([{ role: 'user', content: 'test' }]))
+    const expected = Math.min(16384, Math.max(1024, 8000 - promptTokens))
+    assert.equal(requests[0].max_completion_tokens, expected)
+    assert.ok(requests[0].max_completion_tokens <= 16384)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Prompt 过大时 Groq 通道直接跳过，不发请求', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }] })
+  }
+  try {
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'x'.repeat(20000) }], groqTestEnv(), {
+        isValid: boardsOk, traceMeta: { stage: 'main-analysis' },
+      }),
+      { code: 'LLM_BUDGET' },
+    )
+    assert.equal(calls, 0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+for (const status of [429, 413]) {
+  test(`Groq ${status} 不原地重试，直接切到下一通道`, async () => {
+    resetLedger()
+    const originalFetch = globalThis.fetch
+    const urls = []
+    globalThis.fetch = async (url) => {
+      urls.push(String(url))
+      if (String(url).includes('api.groq.com')) {
+        return new Response('Rate limit reached on tokens per minute (TPM). Please try again in 1s.', { status })
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      })
+    }
+    try {
+      const env = groqTestEnv({
+        LLM_CHAIN: 'groq,openrouter',
+        LLM_OPENROUTER_BASE: 'https://unit.test/v1',
+        LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+        LLM_OPENROUTER_MODELS: 'test-model',
+      })
+      const out = await chatWithTools([{ role: 'user', content: 'test' }], env, { isValid: boardsOk })
+      assert.deepEqual(out.parsed, { boards: [] })
+      assert.equal(urls.filter((u) => u.includes('api.groq.com')).length, 1)
+      assert.equal(urls.length, 2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+}
+
+test('Groq 按天 429 后进入长冷却，后续请求被跳过', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return new Response('Rate limit reached on requests per day (RPD)', {
+      status: 429,
+      headers: { 'x-ratelimit-reset-requests': '2h' },
+    })
+  }
+  try {
+    const env = groqTestEnv()
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], env, { isValid: boardsOk }),
+      { code: 'LLM_RATE_LIMITED' },
+    )
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], env, { isValid: boardsOk }),
+      { code: 'LLM_RATE_LIMIT_SKIP' },
+    )
+    assert.equal(calls, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('max_completion_tokens 类 400 归为 BAD_REQUEST，不触发摘工具重试', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return new Response('{"error":{"message":"max_completion_tokens must be <= 16384"}}', { status: 400 })
+  }
+  try {
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], groqTestEnv(), { tools, isValid: boardsOk }),
+      { code: 'LLM_BAD_REQUEST' },
+    )
+    assert.equal(calls, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('紧凑提示词更短，且板块名是完整列表的子集', () => {
+  const event = { title: '某公司获得订单', content: '消息全文' + 'x'.repeat(5000), source: '新华社' }
+  const boards = Array.from({ length: 500 }, (_, i) => '测试板块' + i)
+  const classified = classifyEvent(event.title)
+  const full = withToolGuidance(buildMessages(event, boards, classified, null), 2, [])
+  const compact = withToolGuidance(buildMessages(event, boards, classified, null, { compact: true }), 2, [], { compact: true })
+  const fullText = full.map((m) => m.content).join('\n')
+  const compactText = compact.map((m) => m.content).join('\n')
+  assert.ok(compactText.length < fullText.length * 0.7)
+  const lines = compact[1].content.split('\n')
+  const idx = lines.findIndex((l) => l.includes('可选板块列表'))
+  const names = lines[idx + 1].split('、')
+  assert.ok(names.length <= 120)
+  assert.ok(names.every((n) => boards.includes(n)))
 })

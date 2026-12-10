@@ -27,6 +27,7 @@ export async function handleLlmLogs(request, env, url) {
       offset: url.searchParams.get('offset'),
       status: url.searchParams.get('status'),
       taskId: url.searchParams.get('taskId'),
+      sessionId: url.searchParams.get('sessionId'),
       eventKey: url.searchParams.get('eventKey'),
       q: url.searchParams.get('q'),
     })

@@ -35,10 +35,15 @@
   .line1 .time { color: #9aa3a0; font-size: 10px; font-variant-numeric: tabular-nums; }
   .line2 { margin-top: 3px; color: #8a948e; font-size: 10px; }
   .line3 { margin-top: 2px; color: #9aa3a0; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sid { cursor: pointer; border-bottom: 1px dotted currentColor; }
+  .sid:hover { color: #d2453a; }
+  body.dark .sid:hover { color: #ff9a86; }
   .st { display: inline-block; padding: 1px 6px; border-radius: 9px; font-size: 10px; flex: 0 0 auto; }
   .st.ok { background: rgba(26,157,106,.12); color: #1a9d6a; }
   .st.err { background: rgba(210,69,58,.12); color: #d2453a; }
   body.dark .st.err { background: rgba(255,122,99,.16); color: #ff9a86; }
+  .st.pending { background: rgba(216,157,46,.14); color: #b8821c; }
+  body.dark .st.pending { background: rgba(240,180,60,.16); color: #e8b84b; }
   .more { display: block; width: 100%; padding: 8px; border: 0; border-top: 1px solid #eef1ed; background: #fafbf9; color: #8a948e; cursor: pointer; font-size: 11px; }
   body.dark .more { background: #232825; border-color: #2b312d; color: #8b958f; }
   #detail { flex: 1; min-width: 0; overflow: auto; border: 1px solid #e6e9e4; border-radius: 6px; padding: 10px; box-sizing: border-box; }
@@ -70,8 +75,9 @@
       <option value="">全部状态</option>
       <option value="done">成功</option>
       <option value="error">失败</option>
+      <option value="pending">已发出（待响应）</option>
     </select>
-    <input id="q" type="text" placeholder="按事件 / 任务 / 模型筛选">
+    <input id="q" type="text" placeholder="按事件 / 任务 / 会话 / 模型筛选">
     <button type="button" id="refreshBtn">刷新</button>
     <span id="hint">列表按时间倒序；点击记录查看完整请求、响应与思考过程</span>
   </div>
@@ -146,16 +152,27 @@
     if (!state.logs.length) { listEl.innerHTML = '<div class="empty">暂无记录</div>'; return }
     listEl.innerHTML = state.logs.map(function (log) {
       var ok = log.status === 'done'
+      var pending = log.status === 'pending'
+      var statusCls = pending ? 'pending' : (ok ? 'ok' : 'err')
+      var statusText = pending ? '已发出' : (ok ? '成功' : '失败')
       return '<div class="item' + (log.id === state.selectedId ? ' on' : '') + '" data-id="' + log.id + '">' +
-        '<div class="line1"><span class="st ' + (ok ? 'ok' : 'err') + '">' + (ok ? '成功' : '失败') + '</span>' +
+        '<div class="line1"><span class="st ' + statusCls + '">' + statusText + '</span>' +
         '<span class="model">' + esc(log.model || '-') + '</span><span class="time">' + esc(fmtTime(log.createdAt)) + '</span></div>' +
         '<div class="line2">' + esc(stageLabel(log.stage)) + ' · 通道' + (log.channelIndex || 0) + ' · 尝试' + (log.attempt || 0) +
-        ' · 轮' + (log.round || 0) + ' · ' + esc(fmtDuration(log.durationMs)) + '</div>' +
+        ' · 轮' + (log.round || 0) + ' · ' + esc(fmtDuration(log.durationMs)) +
+        (log.sessionId ? ' · <span class="sid" data-sid="' + esc(log.sessionId) + '" title="点击只看同一会话">会话 ' + esc(log.sessionId.slice(0, 8)) + '</span>' : '') + '</div>' +
         '<div class="line3">' + esc(log.error || ('请求 ' + (log.requestChars || 0) + ' 字 / 响应 ' + (log.responseChars || 0) + ' 字')) + '</div>' +
       '</div>'
     }).join('') + (state.hasMore ? '<button type="button" class="more" id="moreBtn">加载更多</button>' : '')
     listEl.querySelectorAll('.item').forEach(function (el) {
       el.addEventListener('click', function () { selectLog(Number(el.getAttribute('data-id'))) })
+    })
+    listEl.querySelectorAll('.sid').forEach(function (el) {
+      el.addEventListener('click', function (e) {
+        e.stopPropagation()
+        document.getElementById('q').value = el.getAttribute('data-sid')
+        load(true)
+      })
     })
     var more = document.getElementById('moreBtn')
     if (more) more.addEventListener('click', function () { load(false) })
@@ -192,6 +209,7 @@
       ['Token', 'prompt ' + (log.promptTokens == null ? '-' : log.promptTokens) + ' / completion ' + (log.completionTokens == null ? '-' : log.completionTokens)],
       ['事件', log.eventKey || '-'],
       ['任务', log.taskId || '-'],
+      ['会话', log.sessionId || '-'],
       ['端点', log.endpoint || '-'],
     ]
     var panes = {

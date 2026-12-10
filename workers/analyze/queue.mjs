@@ -14,7 +14,7 @@
 import { eventKey, readAnalysisCache } from './cache.mjs'
 import { runPipeline } from './index.mjs'
 import { insertLlmLog } from './llmlog.mjs'
-import { insertTask, cancelByEvent, claimTask, setTaskStatus, setTaskProgress, getTask, listTasks, findActiveTaskByEvent, findLatestDoneTaskByEvent } from './taskstore.mjs'
+import { insertTask, cancelByEvent, claimTask, setTaskStatus, setTaskProgress, getTask, listTasks, deleteTask, findActiveTaskByEvent, findLatestDoneTaskByEvent } from './taskstore.mjs'
 import { analysisTaskTimeoutMs } from './budget.mjs'
 
 function json(body, status = 200) {
@@ -150,8 +150,11 @@ export async function runTask(id, env) {
   try {
     task = await getTask(env, id)
   } catch (err) {
-    console.warn('[task] 读取任务失败 ' + id + ': ' + String(err.message || err).slice(0, 160))
-    return
+    // DB 抖动导致的读取失败必须向上抛，让 Queue 重投消息；静默 return 会让消息被 ACK、任务永久停在 queued。
+    const wrapped = new Error('[task] 读取任务失败 ' + id + ': ' + String(err.message || err).slice(0, 160))
+    wrapped.cause = err
+    console.warn(wrapped.message)
+    throw wrapped
   }
   if (!task || task.status !== 'queued') return
 
@@ -159,8 +162,11 @@ export async function runTask(id, env) {
     const claimed = await claimTask(env, id)
     if (!claimed) return
   } catch (err) {
-    console.warn('[task] 抢占失败 ' + id + ': ' + String(err.message || err).slice(0, 160))
-    return
+    // 同上：抢占阶段的 DB 异常必须冒泡触发重试；若只是状态已被抢占/取消（claimed=false），仍按幂等跳过。
+    const wrapped = new Error('[task] 抢占失败 ' + id + ': ' + String(err.message || err).slice(0, 160))
+    wrapped.cause = err
+    console.warn(wrapped.message)
+    throw wrapped
   }
 
   let timer = null
@@ -222,7 +228,7 @@ export async function runTask(id, env) {
         return
       }
     }
-    pipelinePromise = runPipeline(task.request.event, env, null, checkCancelled, onEvent, { signal: controller.signal, deadline, taskId: id })
+    pipelinePromise = runPipeline(task.request.event, env, null, checkCancelled, onEvent, { signal: controller.signal, deadline, taskId: id, sessionId: id })
     const result = await Promise.race([
       pipelinePromise,
       timeout,
@@ -262,6 +268,7 @@ export async function runTask(id, env) {
       const evt = task && task.request && task.request.event
       await insertLlmLog(env, {
         taskId: id,
+        sessionId: id,
         eventKey: eventKey(evt || {}),
         stage: 'task',
         status: 'error',
@@ -350,11 +357,12 @@ export async function handleSubmitTask(request, env, ctx) {
     }
   }
   console.log('[task] 回退到 waitUntil 路径', id)
-  // 本地开发无 Queue binding：回退到 ctx.waitUntil
+  // 本地开发无 Queue binding：回退到 ctx.waitUntil。
+  // runTask 抢占阶段的 DB 异常会抛出，这里统一 catch 记录，避免 unhandled rejection
+  // （waitUntil 路径没有 Queue 重投能力，只能靠日志 + sweepStale 兜底）。
+  const run = runTask(id, env).catch((err) => console.warn('[task] 后台执行出错: ' + String(err.message || err)))
   if (ctx && ctx.waitUntil) {
-    ctx.waitUntil(runTask(id, env))
-  } else {
-    runTask(id, env).catch((err) => console.warn('[task] 后台执行出错: ' + String(err.message || err)))
+    ctx.waitUntil(run)
   }
   return json({ ok: true, taskId: id, status: 'queued' })
 }
@@ -382,13 +390,27 @@ export async function handleGetTask(request, env, id) {
   }
 }
 
+/** 删除单个任务 */
+export async function handleDeleteTask(request, env, id) {
+  if (request.method !== 'DELETE') return json({ ok: false, error: '仅支持 DELETE' }, 405)
+  try {
+    const ok = await deleteTask(env, id)
+    if (!ok) return json({ ok: false, error: '任务不存在' }, 404)
+    return json({ ok: true, id })
+  } catch (err) {
+    return json({ ok: false, error: String(err.message || err).slice(0, 300) }, 500)
+  }
+}
+
 /** Queue consumer: 批量执行 queued 任务（Cloudflare Queue 不受 waitUntil 时间限制） */
 export async function runTaskFromQueue(batch, env) {
   for (const msg of batch.messages) {
     const id = String(msg.body || '')
     if (!id) continue
-    try { await runTask(id, env) }
-    catch (err) { console.warn('[queue] 任务执行异常 ' + id + ': ' + String(err.message || err).slice(0, 160)) }
+    // 不再吞掉 runTask 抛出的抢占阶段 DB 异常：consumer 失败 → Cloudflare Queue 不 ACK →
+    // 消息重投，任务不会永久停在 queued。业务失败（pipeline/超时/取消）由 runTask 内部落库为
+    // failed/cancelled 且不抛，不会触发无谓重试。
+    await runTask(id, env)
   }
   return batch
 }

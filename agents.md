@@ -58,6 +58,8 @@ npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 
 > `$env:HTTP_PROXY="http://127.0.0.1:10999"; $env:HTTPS_PROXY="http://127.0.0.1:10999"`
 > （仅在当前 PowerShell 会话生效；浏览器访问线上站点不受影响）
 
+> 本地 LLM 请求一律经 `scripts/wrangler-dev.mjs` 的桥接服务（仅监听 `127.0.0.1`）转发：`LLM_CHAIN` 每个通道一个桥，`.dev.vars` 的 `LLM_DEV_PROXY` 列出的通道走 `HTTP(S)_PROXY`，其余显式直连（workerd 不读代理环境变量，且代理客户端全局/TUN 接管会让长连接报 `Network connection lost.`）。启动时逐通道打印桥地址与模式；`LLM_DEV_BRIDGE=0` 关闭桥接，`--var LLM_<ID>_BASE:<真实地址>` 可单通道跳过。
+
 ## 架构
 
 ### 入口文件

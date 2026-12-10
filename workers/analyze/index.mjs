@@ -67,7 +67,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   const key = eventKey(event)
   const trace = createAnalysisTrace(key)
   // LLM 请求/响应落库时带上任务与事件标识
-  const logContext = { eventKey: key, taskId: options.taskId || '' }
+  const logContext = { eventKey: key, taskId: options.taskId || '', sessionId: options.sessionId || options.taskId || '' }
   trace.setObserver(onEvent)
   const observe = (type, payload) => {
     if (type === 'trace_llm') trace.llm(payload)
@@ -140,17 +140,26 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   }
   const tools = activeTools(env)
   const maxRounds = Math.min(8, Math.max(1, Number(env.TOOLS_MAX_ROUNDS) || 2))
+  const toolNames = tools.map((t) => t.function.name)
   const messages = withToolGuidance(
     buildMessages(event, boardNames, classified, sentimentPack),
     maxRounds,
-    tools.map((t) => t.function.name),
+    toolNames,
+  )
+  // 有限额通道（Groq）改用紧凑版：板块/全文/情绪包都更短，避免 prompt 撑爆 TPM。
+  // 板块匹配仍用完整 boards，故 matchBoard 不受影响。
+  const compactMessages = withToolGuidance(
+    buildMessages(event, boardNames, classified, sentimentPack, { compact: true }),
+    maxRounds,
+    toolNames,
+    { compact: true },
   )
 
   await check()
   // 3. LLM 推演（带联网情绪工具；通道不支持 tools 时自动降级纯推演）
   // 预取包已含人气榜/题材热度，首轮不强制调工具：避免 glm-5.3 多跑一轮（约 40-60s）
   step('llmA', '多阶推演（轮 A）')
-  const result = await reasonEvent(messages, env, { tools, maxRounds, onTool, onEvent: observe, providers, forceFirstTool: false, traceMeta: { stage: 'main-analysis' }, logContext, signal, deadline })
+  const result = await reasonEvent(messages, env, { tools, maxRounds, compactMessages, onTool, onEvent: observe, providers, forceFirstTool: false, traceMeta: { stage: 'main-analysis' }, logContext, signal, deadline })
   mark('LLM-A(推演)', 'llmA')
   await check()
 
@@ -266,13 +275,15 @@ export async function handleAnalyze(request, env, ctx) {
     return json({ ok: false, error: '缺少 event.title / event.content' }, 400)
   }
   const key = eventKey(event)
+  // 同步分析没有 taskId，也要给本次调用一个会话标识，便于在请求记录里按链路归组
+  const sessionId = crypto.randomUUID()
 
   try {
     if (!refresh) {
       const hit = await readAnalysisCache(env, key)
       if (hit) return json({ ok: true, ...hit.payload, cached: true, cachedAt: hit.cachedAt })
     }
-    const data = await runPipeline(event, env, providers)
+    const data = await runPipeline(event, env, providers, undefined, undefined, { sessionId })
     const codes = collectCodes(data.candidates, [...data.mentionedStocks, ...data.coreTargets])
     if (codes.length) {
       console.log('[analyze] 异步补拉日K', codes.join(','))
@@ -290,6 +301,7 @@ export async function handleAnalyze(request, env, ctx) {
     const lastCall = llmCalls.length ? llmCalls[llmCalls.length - 1] : null
     await insertLlmLog(env, {
       eventKey: key,
+      sessionId,
       stage: 'analyze',
       status: 'error',
       model: (lastFailed && lastFailed.model) || (lastCall && lastCall.model) || '',

@@ -9,7 +9,7 @@ const dev = readDevVars()
 const worker = readWranglerVars()
 const merged = { ...worker, ...dev }
 const localPrefixes = ['MYSQL_', 'DB_', 'WRANGLER_', 'CLOUDFLARE_', 'DEV_VARS_']
-const localScriptKeys = new Set(['DWS_ENTRY', 'DWS_GROUP', 'LLM_SAMPLES', 'LLM_TEMPERATURE', 'XINHUA_TIMEOUT'])
+const localScriptKeys = new Set(['DWS_ENTRY', 'DWS_GROUP', 'LLM_SAMPLES', 'LLM_TEMPERATURE', 'LLM_DEV_PROXY', 'LLM_DEV_BRIDGE', 'XINHUA_TIMEOUT'])
 const secretSuffix = /(KEY|TOKEN|SECRET|WEBHOOK|PASSWORD)$/
 const envName = /^[A-Z_][A-Z0-9_]*$/
 

@@ -15,7 +15,7 @@ import { handleSuggestRequest } from './suggest.js'
 import { handleFeatRequest } from './feat.js'
 import { handleSectorShare, handleSectorRefresh } from './sector.js'
 import { handleAnalyze, handleAnalyzeCache } from './analyze/index.mjs'
-import { handleSubmitTask, handleListTasks, handleGetTask, runTaskFromQueue } from './analyze/queue.mjs'
+import { handleSubmitTask, handleListTasks, handleGetTask, handleDeleteTask, runTaskFromQueue } from './analyze/queue.mjs'
 import { handleLlmLogs, handleLlmLogDetail } from './analyze/logs.mjs'
 import { handlePush } from './push.js'
 import { handleGetReport, handlePushReport } from './report/index.mjs'
@@ -101,7 +101,10 @@ export default {
         : handleListTasks(request, env, url)
     }
     if (url.pathname.startsWith('/api/analyze/tasks/')) {
-      return handleGetTask(request, env, decodeURIComponent(url.pathname.slice('/api/analyze/tasks/'.length)))
+      const taskId = decodeURIComponent(url.pathname.slice('/api/analyze/tasks/'.length))
+      return request.method === 'DELETE'
+        ? handleDeleteTask(request, env, taskId)
+        : handleGetTask(request, env, taskId)
     }
 
     // 调试：检查 Queue binding

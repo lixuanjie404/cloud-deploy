@@ -228,3 +228,11 @@ export async function listTasks(env, status, limit) {
     return rows.map(rowToTask)
   })
 }
+
+/** 删除单个任务（含进行中/排队中的任务；Queue 消息重投时 getTask 返回 null 会安全跳过） */
+export async function deleteTask(env, id) {
+  return withTaskDb(env, async (conn) => {
+    const [r] = await conn.query('DELETE FROM catalyst_analysis_task WHERE id=?', [id])
+    return (r.affectedRows || 0) > 0
+  })
+}

@@ -107,7 +107,9 @@
 		],
 		"consumers": [
 			{
-				"queue": "catalyst-analysis"
+				"queue": "catalyst-analysis",
+				"max_concurrency": 1,
+				"max_batch_size": 1
 			}
 		]
 	}

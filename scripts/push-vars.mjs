@@ -37,7 +37,7 @@ const CONFIG = path.join(ROOT, 'wrangler.jsonc')
 
 /** 本地专用前缀：线上不需要（Hyperdrive 绑定 / wrangler 自身行为） */
 const LOCAL_PREFIXES = ['MYSQL_', 'DB_', 'WRANGLER_', 'CLOUDFLARE_', 'DEV_VARS_']
-const LOCAL_SCRIPT_KEYS = new Set(['DWS_ENTRY', 'DWS_GROUP', 'LLM_SAMPLES', 'LLM_TEMPERATURE', 'XINHUA_TIMEOUT'])
+const LOCAL_SCRIPT_KEYS = new Set(['DWS_ENTRY', 'DWS_GROUP', 'LLM_SAMPLES', 'LLM_TEMPERATURE', 'LLM_DEV_PROXY', 'LLM_DEV_BRIDGE', 'XINHUA_TIMEOUT'])
 
 /** 凭证名后缀：这类键本就不该出现在 wrangler.jsonc（线上走 secret），默认推送 */
 const SECRET_SUFFIX = /(KEY|TOKEN|SECRET|WEBHOOK|PASSWORD)$/

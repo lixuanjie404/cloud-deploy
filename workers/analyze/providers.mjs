@@ -14,6 +14,48 @@
  * 注意：moma 的 thinking 保持 enabled，不得关闭（推理质量优先）。
  */
 
+/**
+ * 按 base host + model 定义的限额（不按模板 ID 匹配）：
+ * 浏览器下发的 providers 只有 base/key/models，也能被限额约束；单测用 unit.test 则不受影响。
+ */
+export const HOST_LIMITS = {
+  'api.groq.com': {
+    tpm: 8000,
+    rpm: 30,
+    rpd: 1000,
+    tpd: 200000,
+    maxCompletionTokens: 16384,
+    maxToolRounds: 1,
+    toolResultChars: 1200,
+    compact: true,
+  },
+}
+export const MODEL_LIMITS = {
+  'openai/gpt-oss-safeguard-20b': { tpm: 2000, rpm: 3 },
+}
+
+/** host 默认 → model 覆盖 → env 覆盖（env 仅当通道来自模板 id 时生效） */
+export function resolveLimits(base, model, env, id) {
+  const host = String(base || '').replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
+  const merged = { ...(HOST_LIMITS[host] || {}), ...(MODEL_LIMITS[String(model || '').toLowerCase()] || {}) }
+  if (id) {
+    const prefix = 'LLM_' + String(id).toUpperCase() + '_'
+    const overrides = [
+      ['tpm', 'TPM'],
+      ['maxCompletionTokens', 'MAX_COMPLETION_TOKENS'],
+      ['maxToolRounds', 'MAX_TOOL_ROUNDS'],
+      ['toolResultChars', 'TOOL_RESULT_CHARS'],
+    ]
+    for (const [field, suffix] of overrides) {
+      const raw = env && env[prefix + suffix]
+      if (raw === undefined || raw === null || raw === '') continue
+      const value = Number(raw)
+      if (Number.isFinite(value)) merged[field] = value
+    }
+  }
+  return merged
+}
+
 export const PROVIDER_TEMPLATES = {
   // 移动云：深度思考通道，thinking 必须保持 enabled
   moma: {

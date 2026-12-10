@@ -3,7 +3,7 @@
  *
  * 设计文档：催化推演-联网情绪分析-设计.md
  * 模型通过 chatWithTools 按需调用；预取情绪包 prefetchSentiment 在轮A前并行准备，兜底 + 减少工具轮次。
- * 全部只读；单工具超时 6s、结果 ≤4000 字符（chatWithTools 回填时再裁一次）；各工具独立 TTL 缓存。
+ * 全部只读；单工具超时 6s、结果 ≤2000 字符（chatWithTools 回填时再裁一次）；各工具独立 TTL 缓存。
  *
  * 文案纪律：卡片/工具输出是运行时文本，禁用第一档字样（股/交易/盯盘/盘前 等），一律用「标的/市场」表述。
  */
@@ -38,7 +38,7 @@ function cacheSet(key, value) {
 function timeout(ms, value) {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms))
 }
-function clampChars(value, max = 4000) {
+function clampChars(value, max = 2000) {
   const text = JSON.stringify(value)
   if (!text || text.length <= max) return value
   return { truncated: true, note: '结果过长已截断', data: text.slice(0, max) }
@@ -350,7 +350,7 @@ export async function executeTool(name, argsJson, env, date) {
   try {
     const out = await Promise.race([fn(args, env, effDate), timeout(6000, { error: '工具超时' })])
     console.log('[tools]', name, (Date.now() - t0) + 'ms', out && out.error ? 'ERR:' + out.error : 'ok')
-    return clampChars(out, 4000)
+    return clampChars(out, 2000)
   } catch (err) {
     console.log('[tools]', name, (Date.now() - t0) + 'ms', 'THROW', errText(err).error)
     return errText(err)

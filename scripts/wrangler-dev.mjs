@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
-import { EnvHttpProxyAgent, fetch as proxyFetch } from 'undici'
+import { Agent, EnvHttpProxyAgent, fetch as proxyFetch } from 'undici'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,8 +30,12 @@ function proxyUrl() {
   return process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || ''
 }
 
-async function startGroqProxy(upstreamBase) {
-  const dispatcher = new EnvHttpProxyAgent()
+// 单次 LLM 请求可达 LLM_TIMEOUT（600s），桥自身不能提前掐连接
+const BRIDGE_AGENT_OPTS = { headersTimeout: 0, bodyTimeout: 0, connect: { timeout: 30000 } }
+
+/** 起一个仅监听 127.0.0.1 的转发桥；mode=proxy 走 HTTP(S)_PROXY，mode=direct 显式直连（不受代理环境变量影响） */
+async function startBridge(id, mode, upstreamBase) {
+  const dispatcher = mode === 'proxy' ? new EnvHttpProxyAgent(BRIDGE_AGENT_OPTS) : new Agent(BRIDGE_AGENT_OPTS)
   const server = createServer(async (req, res) => {
     const controller = new AbortController()
     req.on('aborted', () => controller.abort())
@@ -59,9 +63,13 @@ async function startGroqProxy(upstreamBase) {
       else res.end()
     } catch (error) {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { message: `Local Groq proxy failed: ${error.message}` } }))
+      res.end(JSON.stringify({ error: { message: `Local dev bridge (${id}/${mode}) failed: ${error.message}` } }))
     }
   })
+  server.requestTimeout = 0
+  server.headersTimeout = 0
+  server.keepAliveTimeout = 0
+  server.timeout = 0
 
   await new Promise((resolve, reject) => {
     server.once('error', reject)
@@ -109,17 +117,38 @@ mkdirSync(logDir, { recursive: true })
 
 const args = [...process.argv.slice(2)]
 const env = loadConfig()
-const groqBase = String(env.LLM_GROQ_BASE || '').replace(/\/+$/, '')
 const proxy = proxyUrl()
-const hasGroq = String(env.LLM_CHAIN || '').split(/[,\s]+/).includes('groq')
-const groqOverride = hasWranglerVar(args, 'LLM_GROQ_BASE')
-let groqProxy = null
+const chainIds = String(env.LLM_CHAIN || '')
+  .split(/[,\s]+/)
+  .map((s) => s.trim().toLowerCase())
+  .filter((s, i, a) => s && a.indexOf(s) === i)
+const proxyIds = new Set(
+  String(env.LLM_DEV_PROXY || '').split(/[,\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
+)
+const bridges = []
 
 // workerd 不读取 HTTP(S)_PROXY，本地开发需通过 Node 侧桥接。
-if (!args.includes('--remote') && proxy && hasGroq && groqBase.startsWith('https://') && !groqOverride) {
-  groqProxy = await startGroqProxy(groqBase)
-  args.push('--var', `LLM_GROQ_BASE:${groqProxy.url}`)
-  console.log(`[dev] 检测到 HTTP(S)_PROXY，Groq 请求将通过本地代理桥接：${groqProxy.url}`)
+// LLM_DEV_PROXY 列出的通道走代理，其余直连；LLM_DEV_BRIDGE=0 关闭桥接（回到 workerd 直连）。
+if (!args.includes('--remote') && String(env.LLM_DEV_BRIDGE || '') !== '0') {
+  for (const id of chainIds) {
+    const varKey = `LLM_${id.toUpperCase()}_BASE`
+    const base = String(env[varKey] || '').replace(/\/+$/, '')
+    if (!/^https?:\/\//.test(base)) continue
+    let host = ''
+    try { host = new URL(base).hostname.toLowerCase() } catch { continue }
+    if (host === '127.0.0.1' || host === 'localhost') continue
+    if (hasWranglerVar(args, varKey)) continue
+
+    let mode = 'direct'
+    if (proxyIds.has(id)) {
+      if (proxy) mode = 'proxy'
+      else console.warn(`[dev] 通道 ${id} 需代理但未检测到 HTTP(S)_PROXY，已回退直连`)
+    }
+    const bridge = await startBridge(id, mode, base)
+    bridges.push(bridge)
+    args.push('--var', `${varKey}:${bridge.url}`)
+    console.log(`[dev] 通道 ${id} → ${mode === 'proxy' ? '代理' : '直连'}桥 ${bridge.url} (upstream ${base})`)
+  }
 }
 
 // 后台检查钉钉同步（非阻塞，失败只告警；仅本地 dev 生效，不影响 deploy）
@@ -141,11 +170,11 @@ for (const signal of ['SIGINT', 'SIGTERM', 'HUP']) {
 }
 child.on('error', async (error) => {
   console.error('[dev] Wrangler 启动失败：', error)
-  if (groqProxy) await groqProxy.close()
+  await Promise.all(bridges.map((b) => b.close()))
   process.exit(1)
 })
 child.on('exit', async (code, signal) => {
-  if (groqProxy) await groqProxy.close()
+  await Promise.all(bridges.map((b) => b.close()))
   if (signal) process.exit(1)
   else process.exit(code ?? 0)
 })

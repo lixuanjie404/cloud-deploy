@@ -772,13 +772,41 @@
       .cat-msg { font-size: 11px; color: var(--muted); margin-right: auto; }
       .cat-empty { color: var(--muted); font-size: 12px; padding: 24px 12px; text-align: center; }
       .cat-result-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-      .cat-view-tabs { display: flex; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--timeline-border); flex: none; }
-      .cat-view-tab { font-family: inherit; font-size: 12px; padding: 5px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
-      .cat-view-tab.is-active { color: var(--accent); border-bottom-color: var(--accent); }
       .cat-task-list { flex: 1; overflow-y: auto; padding: 10px 12px; }
+      /* 任务列表抽屉：贴住催化推演浮窗右侧（非页面右侧），由 placeCatDialog 与浮窗同步定位/拖动。
+         z-index 与催化推演浮窗同级（52），谁打开谁与浮窗同层，不影响分析详情与标的可点击区域 */
+      .cat-task-drawer {
+          position: absolute;
+          top: 0; left: 0;
+          width: 360px; max-width: 92vw;
+          display: none;
+          flex-direction: column;
+          background: var(--card);
+          border: 1px solid var(--timeline-border);
+          border-radius: 10px;
+          box-shadow: 0 18px 60px rgba(0,0,0,.28);
+          overflow: hidden;
+          z-index: 52;
+      }
+      .cat-task-drawer.show { display: flex; }
+      .cat-task-drawer .cat-head { cursor: default; }
+      .cat-task-drawer .cat-task-list { flex: 1; min-height: 0; }
+      .cat-head-btn {
+          font-family: inherit; font-size: 11px;
+          padding: 3px 8px;
+          border: 1px solid var(--timeline-border);
+          border-radius: 4px;
+          background: transparent;
+          color: var(--muted);
+          cursor: pointer;
+      }
+      .cat-head-btn:hover { color: var(--accent); border-color: var(--accent); }
+      .cat-head-btn.is-active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
       .cat-task-group-title { font-size: 11px; color: var(--muted); margin: 6px 0; }
-      .cat-task-item { border: 1px solid var(--timeline-border); border-radius: 5px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer; }
+      .cat-task-item { border: 1px solid var(--timeline-border); border-radius: 5px; padding: 8px 30px 8px 10px; margin-bottom: 6px; cursor: pointer; position: relative; }
       .cat-task-item:hover { border-color: var(--accent); }
+      .cat-task-del { position: absolute; top: 7px; right: 7px; border: none; background: transparent; color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer; padding: 2px 5px; border-radius: 4px; }
+      .cat-task-del:hover { color: #c0392b; background: rgba(192,57,43,.12); }
       .cat-task-item .t { font-size: 12px; line-height: 1.5; }
       .cat-task-item .m { font-size: 11px; color: var(--muted); margin-top: 3px; }
       .cat-task-status { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 8px; margin-right: 6px; background: rgba(127,127,127,.15); }
@@ -1974,7 +2002,10 @@
 <div class="catalyst-dialog" id="catalystDialog" role="dialog" aria-modal="false">
   <div class="cat-head" id="catalystHead">
     <h3>催化推演<span class="meta" id="catMeta">近期事件 · 等待加载</span></h3>
-    <button type="button" class="cat-close" id="catClose" title="关闭">✕</button>
+    <div style="display:flex;align-items:center;gap:6px;white-space:nowrap;">
+      <button type="button" class="cat-head-btn" id="catTasksBtn" title="任务列表">任务列表</button>
+      <button type="button" class="cat-close" id="catClose" title="关闭">✕</button>
+    </div>
   </div>
   <div class="cat-body">
     <div class="cat-events">
@@ -1988,15 +2019,8 @@
       <div id="catEventList"><div class="cat-empty">加载中…</div></div>
     </div>
     <div class="cat-result-pane">
-      <div class="cat-view-tabs" id="catViewTabs">
-        <button type="button" class="cat-view-tab is-active" data-view="detail">分析详情</button>
-        <button type="button" class="cat-view-tab" data-view="tasks">任务列表</button>
-      </div>
       <div class="cat-detail" id="catDetail">
         <div class="cat-empty">↑ 点击事件源，生成 AI 多阶分析与标的明细</div>
-      </div>
-      <div class="cat-task-list" id="catTaskList" hidden>
-        <div class="cat-empty">任务列表</div>
       </div>
     </div>
   </div>
@@ -2004,6 +2028,17 @@
     <span class="cat-msg" id="catMsg">分析仅供参考，非买卖建议</span>
     <button type="button" class="cat-push cat-reanalyze" id="catReanalyze" disabled>重新分析</button>
     <button type="button" class="cat-push" id="catPush" disabled>推送钉钉</button>
+  </div>
+</div>
+
+<!-- 任务列表抽屉：贴住催化推演浮窗右侧，与浮窗一起定位/拖动，不遮挡分析详情 -->
+<div class="cat-task-drawer" id="catTaskDrawer" role="dialog" aria-modal="false">
+  <div class="cat-head">
+    <h3>任务列表<span class="meta">AI 催化推演任务</span></h3>
+    <button type="button" class="cat-close" id="catTaskClose" title="关闭">✕</button>
+  </div>
+  <div class="cat-task-list" id="catTaskList">
+    <div class="cat-empty">任务列表</div>
   </div>
 </div>
 
@@ -4027,14 +4062,32 @@
     if (!dlg) return
     const w = dlg.offsetWidth, h = dlg.offsetHeight
     const b = catBounds()
-    let x = window.scrollX + window.innerWidth / 2 - w / 2
+    // 抽屉贴在浮窗右侧展开：浮窗在容纳两者后的可用宽度内定位，避免抽屉溢出视口
+    const drawer = document.getElementById('catTaskDrawer')
+    const drawerW = drawer && drawer.classList.contains('show') ? drawer.offsetWidth + 8 : 0
+    const availW = Math.max(240, window.innerWidth - drawerW)
+    let x = window.scrollX + availW / 2 - w / 2
     let y = window.scrollY + window.innerHeight / 2 - h / 2
-    if (catPos && isFinite(catPos.x) && isFinite(catPos.y)) { x = catPos.x; y = catPos.y }
-    dlg.style.left = Math.min(Math.max(8, x), Math.max(8, b.maxX - w)) + 'px'
+    if (catPos && isFinite(catPos.x) && isFinite(catPos.y)) {
+      x = Math.min(catPos.x, Math.max(8, availW - w - 8))
+      y = catPos.y
+    }
+    dlg.style.left = Math.min(Math.max(8, x), Math.max(8, Math.min(b.maxX, availW) - w)) + 'px'
     dlg.style.top = Math.min(Math.max(8, y), Math.max(8, b.maxY - h)) + 'px'
+    syncTaskDrawer()
+  }
+  // 抽屉贴住浮窗右边缘，浮窗拖动时同步跟随
+  function syncTaskDrawer () {
+    const dlg = document.getElementById('catalystDialog')
+    const drawer = document.getElementById('catTaskDrawer')
+    if (!dlg || !drawer || !drawer.classList.contains('show')) return
+    drawer.style.left = (dlg.offsetLeft + dlg.offsetWidth + 8) + 'px'
+    drawer.style.top = dlg.offsetTop + 'px'
+    drawer.style.height = dlg.offsetHeight + 'px'
   }
   function closeCat () {
     document.getElementById('catalystDialog').classList.remove('show')
+    catCloseTaskDrawer()
     catStopPoll()
   }
   // 取消尚未完成的 AI 分析：递增序号让旧响应失效，并中断请求
@@ -4428,14 +4481,26 @@
     catStopElapsed()
   }
   function catShowView (view) {
-    catTaskTab = view
-    document.querySelectorAll('.cat-view-tab').forEach(function (b) {
-      b.classList.toggle('is-active', b.getAttribute('data-view') === view)
-    })
-    document.getElementById('catDetail').hidden = view !== 'detail'
-    const list = document.getElementById('catTaskList')
-    list.hidden = view !== 'tasks'
-    if (view === 'tasks') catLoadTaskList()
+    // 任务列表已移到主窗口右侧抽屉，浮窗内始终展示分析详情
+    catTaskTab = 'detail'
+    document.getElementById('catDetail').hidden = false
+  }
+  function catOpenTaskDrawer () {
+    const drawer = document.getElementById('catTaskDrawer')
+    if (!drawer) return
+    drawer.classList.add('show')
+    const btn = document.getElementById('catTasksBtn')
+    if (btn) btn.classList.add('is-active')
+    catLoadTaskList()
+    placeCatDialog()
+  }
+  function catCloseTaskDrawer () {
+    const drawer = document.getElementById('catTaskDrawer')
+    if (!drawer) return
+    drawer.classList.remove('show')
+    const btn = document.getElementById('catTasksBtn')
+    if (btn) btn.classList.remove('is-active')
+    placeCatDialog()
   }
   function catLoadTaskList () {
     const box = document.getElementById('catTaskList')
@@ -4447,7 +4512,9 @@
       const labels = { queued: '排队中', running: '运行中', done: '已完成', failed: '失败', cancelled: '已取消' }
       const item = function (t) {
         const title = catEsc(String(t.title || t.eventKey || '').slice(0, 60))
-        return '<div class="cat-task-item" data-id="' + catEsc(t.id) + '">' +
+        const id = catEsc(t.id)
+        return '<div class="cat-task-item" data-id="' + id + '">' +
+          '<button type="button" class="cat-task-del" data-del-id="' + id + '" title="移除任务">✕</button>' +
           '<div class="t"><span class="cat-task-status st-' + catEsc(t.status) + '">' + (labels[t.status] || catEsc(t.status)) + '</span>' + title + '</div>' +
           '<div class="m">' + catEsc(t.createdAt || '') + (t.error ? ' · ' + catEsc(String(t.error).slice(0, 80)) : '') + '</div></div>'
       }
@@ -4457,7 +4524,28 @@
         '<div class="cat-task-group-title">已完成 / 失败（' + finished.length + '）</div>' +
         (finished.length ? finished.map(item).join('') : '<div class="cat-task-hint">暂无历史任务</div>')
       box.querySelectorAll('.cat-task-item').forEach(function (el) {
-        el.addEventListener('click', function () { catOpenTask(el.getAttribute('data-id')) })
+        el.addEventListener('click', function () {
+          // 抽屉保持打开，详情在浮窗中渲染（抽屉贴浮窗右侧，不遮挡分析详情）
+          if (!$('#catalystDialog').hasClass('show')) openCatDialog()
+          catOpenTask(el.getAttribute('data-id'))
+        })
+      })
+      box.querySelectorAll('.cat-task-del').forEach(function (btn) {
+        btn.addEventListener('click', async function (e) {
+          e.stopPropagation()
+          const id = btn.getAttribute('data-del-id')
+          if (!window.confirm('确认从任务列表中移除该任务？')) return
+          btn.disabled = true
+          try {
+            await catApi('/api/analyze/tasks/' + encodeURIComponent(id), { method: 'DELETE' })
+            // 若正在轮询被删任务，停掉轮询避免空转
+            if (catPollId === id) { catStopPoll(); catBusy = false }
+            catLoadTaskList()
+          } catch (err) {
+            btn.disabled = false
+            window.alert('移除失败：' + err.message)
+          }
+        })
       })
     }).catch(function (err) {
       box.innerHTML = '<div class="cat-empty">任务列表加载失败：' + catEsc(err.message) + '</div>'
@@ -4739,10 +4827,9 @@
     placeCatDialog()
     loadCatEvents(true)
   }
-  $(document).on('click', '.cat-view-tab', function () {
-    catShowView($(this).attr('data-view'))
-  })
   $('#catalystBtn').on('click', openCatDialog)
+  $('#catTasksBtn').on('click', catOpenTaskDrawer)
+  $('#catTaskClose').on('click', catCloseTaskDrawer)
   $(document).on('click', '.cat-stock-link', function (ev) {
     ev.preventDefault(); ev.stopPropagation()
     openTrendDialog('intraday', $(this).attr('data-code'))
@@ -4778,10 +4865,12 @@
   })
   $('#catClose').on('click', closeCat)
   $(document).on('keydown', function (e) {
-    if (e.key === 'Escape' && $('#catalystDialog').hasClass('show')) closeCat()
+    if (e.key !== 'Escape') return
+    if ($('#catTaskDrawer').hasClass('show')) { catCloseTaskDrawer(); return }
+    if ($('#catalystDialog').hasClass('show')) closeCat()
   })
   $('#catalystHead').on('mousedown', function (e) {
-    if ($(e.target).closest('#catClose').length) return
+    if ($(e.target).closest('#catClose, #catTasksBtn').length) return
     const dlg = document.getElementById('catalystDialog')
     catDrag = { dx: e.pageX - dlg.offsetLeft, dy: e.pageY - dlg.offsetTop }
     e.preventDefault()
@@ -4793,6 +4882,7 @@
     const b = catBounds()
     dlg.style.left = Math.min(Math.max(0, e.pageX - catDrag.dx), Math.max(0, b.maxX - w)) + 'px'
     dlg.style.top = Math.min(Math.max(0, e.pageY - catDrag.dy), Math.max(0, b.maxY - h)) + 'px'
+    syncTaskDrawer()
   })
   $(document).on('mouseup', function () {
     if (!catDrag) return

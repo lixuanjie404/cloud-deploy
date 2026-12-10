@@ -7,7 +7,8 @@
  * - LLM 输出的 code 一律不信任；按代码/名称去重
  */
 import { suggestStocks, fetchCompanyProfile } from '../fetch/eastmoney.js'
-import { chatJson, normalizeProviders } from './llm.mjs'
+import { chatJson } from './llm.mjs'
+import { parseChain } from './providers.mjs'
 
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length)
@@ -48,14 +49,11 @@ async function disambiguate(pending, event, env, onEvent, options = {}) {
     },
     { role: 'user', content: `待消歧条目：\n${JSON.stringify(items)}` },
   ]
-  const providers = normalizeProviders(env)
-  // 消歧固定用 LLM_CHAIN 最后一个通道（不可单独配置）：把它提到最前作为消歧首选，
-  // 其余通道保留作降级。链为空时不改动。
-  if (providers.length > 1) {
-    const last = providers.pop()
-    providers.unshift(last)
-  }
-  const dEnv = { ...env, LLM_PROVIDERS: JSON.stringify(providers) }
+  // 消歧固定用 LLM_CHAIN 最后一个通道（不可单独配置）。原先覆盖 LLM_PROVIDERS 无效：
+  // normalizeProviders 优先读 LLM_CHAIN，实际仍走 openrouter→groq→moma，主分析刚烧完
+  // TPM 又来一次。改为覆盖 LLM_CHAIN 本身；链为空/单通道时不改动。
+  const ids = parseChain(env.LLM_CHAIN)
+  const dEnv = ids.length > 1 ? { ...env, LLM_CHAIN: ids[ids.length - 1] } : env
   try {
     const { parsed } = await chatJson(messages, dEnv, (p) => Array.isArray(p.picks), onEvent, { stage: 'stock-disambiguation' }, options)
     console.log('[resolve] 消歧', items.map((x) => x.raw).join(','), '→', parsed.picks.map((p) => p.name || '(空)').join(','))
