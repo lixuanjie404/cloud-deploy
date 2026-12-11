@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "description": "AI 多阶分析固定事件基线。expected 只放可客观核验的事实，不把主观推演质量当作自动指标。",
+  "cases": [
+    {
+      "id": "policy-export-control",
+      "event": {
+        "title": "出口管制升级，中芯国际（688981）加速国产设备验证",
+        "content": "消息称先进制程相关设备出口管制进一步升级，中芯国际（688981）推进国产设备验证。"
+      },
+      "expected": {
+        "type": "政策管制",
+        "mentionedCodes": ["688981"],
+        "directions": [
+          { "board": "半导体", "direction": "利好" },
+          { "board": "国产替代", "direction": "利好" }
+        ]
+      }
+    },
+    {
+      "id": "industry-price-increase",
+      "event": {
+        "title": "万华化学（600309）上调MDI挂牌价，库存处于低位",
+        "content": "万华化学（600309）上调MDI挂牌价，行业库存处于低位，部分下游企业面临成本压力。"
+      },
+      "expected": {
+        "type": "产业供需",
+        "mentionedCodes": ["600309"],
+        "directions": [
+          { "board": "化工", "direction": "利好" }
+        ]
+      }
+    },
+    {
+      "id": "stock-alias-resolution",
+      "event": {
+        "title": "三花与宁波华翔披露机器人零部件订单进展",
+        "content": "三花与宁波华翔披露机器人零部件订单进展，市场关注人形机器人供应链。"
+      },
+      "expected": {
+        "type": "产业供需",
+        "mentionedCodes": ["002050", "002048"],
+        "directions": [
+          { "board": "机器人", "direction": "利好" }
+        ]
+      }
+    },
+    {
+      "id": "non-a-share-exclusion",
+      "event": {
+        "title": "特斯拉展示Optimus新进展，未提及A股公司",
+        "content": "特斯拉展示Optimus新进展，现场介绍新一代执行器，未提及具体A股上市公司。"
+      },
+      "expected": {
+        "type": "其他事件",
+        "mentionedCodes": [],
+        "directions": []
+      }
+    },
+    {
+      "id": "unclassified-event",
+      "event": {
+        "title": "某公司举办投资者开放日，介绍日常经营情况",
+        "content": "某公司举办投资者开放日，介绍日常经营情况，未披露重大合同或产品价格变化。"
+      },
+      "expected": {
+        "type": "其他事件",
+        "mentionedCodes": [],
+        "directions": []
+      }
+    }
+  ]
+}
