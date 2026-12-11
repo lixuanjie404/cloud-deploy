@@ -62,10 +62,12 @@ export const PROVIDER_TEMPLATES = {
     extraBody: { max_tokens: 16384, thinking: { type: 'enabled', budget_tokens: 4096 } },
   },
 
-  // Groq：Qwen 3.8 27B 通道。思考模式 reasoning_effort=default（Groq 该档不返回 reasoning tokens）；
-  // 工具调用需 reasoning_format=parsed。include_reasoning 与 browser_search 仅 GPT-OSS 支持，不能用。
+  // Groq：GPT-OSS 通道。reasoning_effort 用 low/medium/high（default 仅 Qwen 支持）；
+  // reasoning_format 是 Qwen 专属字段，不能与 include_reasoning 同用。
+  // browser_search 为服务端内置工具，openai/gpt-oss-20b/120b 支持。
   groq: {
-    extraBody: { reasoning_effort: 'default', reasoning_format: 'parsed' },
+    extraBody: { reasoning_effort: 'medium', include_reasoning: true },
+    serverTools: [{ type: 'browser_search' }],
   },
 
   // OpenRouter：兜底免费路由；关闭推理，避免 reasoning tokens 耗尽额度后正文为空

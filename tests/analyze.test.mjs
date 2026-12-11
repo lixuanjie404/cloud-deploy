@@ -505,7 +505,7 @@ test('思考过程按单段和总长度上限截断，并优先保留当前段',
   assert.equal(progress.reasoningSegments.at(-1).round, 10)
 })
 
-test('非流式请求携带固定温度、分阶段输出额度与 Qwen 推理参数，不下发 GPT-OSS 专属字段', async () => {
+test('非流式请求携带固定温度、分阶段输出额度与 GPT-OSS 推理参数及内置工具', async () => {
   const originalFetch = globalThis.fetch
   const events = []
   const requests = []
@@ -540,10 +540,10 @@ test('非流式请求携带固定温度、分阶段输出额度与 Qwen 推理�
     assert.equal(requests[0].stream, false)
     assert.equal(requests[0].temperature, 0.6)
     assert.equal(requests[0].max_completion_tokens, 20000)
-    assert.equal(requests[0].reasoning_effort, 'default')
-    assert.equal(requests[0].reasoning_format, 'parsed')
-    assert.equal(requests[0].include_reasoning, undefined)
-    assert.equal(requests[0].tools.some((tool) => tool.type === 'browser_search'), false)
+    assert.equal(requests[0].reasoning_effort, 'medium')
+    assert.equal(requests[0].reasoning_format, undefined)
+    assert.equal(requests[0].include_reasoning, true)
+    assert.equal(requests[0].tools.some((tool) => tool.type === 'browser_search'), true)
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -784,4 +784,142 @@ test('紧凑提示词更短，且板块名是完整列表的子集', () => {
   const names = lines[idx + 1].split('、')
   assert.ok(names.length <= 120)
   assert.ok(names.every((n) => boards.includes(n)))
+})
+
+test('Qwen 以 Hermes XML 输出工具调用时仍能执行工具循环', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) {
+      return Response.json({
+        model: 'test-model',
+        choices: [{ finish_reason: 'stop', message: { content: '<tool_call>{"name":"search_web","arguments":{"query":"828新模式"}}</tool_call>' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 8 },
+      })
+    }
+    return Response.json({
+      model: 'test-model',
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+      usage: { prompt_tokens: 20, completion_tokens: 6 },
+    })
+  }
+  try {
+    const env = groqTestEnv({ SEARCH_PROVIDER: 'none' })
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, {
+      tools, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.equal(out.toolRounds, 1)
+    assert.deepEqual(observed, ['search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+    assert.equal(requests[1].messages.at(-2).role, 'assistant')
+    assert.equal(requests[1].messages.at(-2).tool_calls[0].function.name, 'search_web')
+    assert.deepEqual(JSON.parse(requests[1].messages.at(-2).tool_calls[0].function.arguments), { query: '828新模式' })
+    assert.equal(requests[1].messages.at(-1).role, 'tool')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Qwen3.8 以 function/parameter XML 输出工具调用时仍能执行工具循环', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) {
+      return Response.json({
+        model: 'test-model',
+        choices: [{
+          finish_reason: 'stop',
+          message: {
+            content: '先查一下\n<tool_call>\n<function=search_web>\n<parameter=query>\n828新模式 房地产\n</parameter>\n<parameter=freshness>\n7d\n</parameter>\n</function>\n</tool_call>',
+          },
+        }],
+        usage: { prompt_tokens: 10, completion_tokens: 20 },
+      })
+    }
+    return Response.json({
+      model: 'test-model',
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+      usage: { prompt_tokens: 20, completion_tokens: 6 },
+    })
+  }
+  try {
+    const env = groqTestEnv({ SEARCH_PROVIDER: 'none' })
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, {
+      tools, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.equal(out.toolRounds, 1)
+    assert.deepEqual(observed, ['search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+    const assistant = requests[1].messages.at(-2)
+    assert.equal(assistant.content, '先查一下')
+    assert.equal(assistant.tool_calls[0].function.name, 'search_web')
+    assert.deepEqual(JSON.parse(assistant.tool_calls[0].function.arguments), { query: '828新模式 房地产', freshness: '7d' })
+    assert.equal(requests[1].messages.at(-1).role, 'tool')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Groq qwen3.8 真实响应：裸 function= 行 + 多个 tool_call 全部执行', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const realContent = [
+    '<tool_call>', 'function=search_web', '<parameter=freshness>', '7d', '</parameter>',
+    '<parameter=limit>', '6.0', '</parameter>',
+    '<parameter=query>', '房地产开发 以旧换新 城中村改造 A股 龙头', '</parameter>',
+    '</function>', '</tool_call>',
+    '<tool_call>', 'function=search_web', '<parameter=freshness>', '7d', '</parameter>',
+    '<parameter=limit>', '6.0', '</parameter>',
+    '<parameter=query>', '房地产 存量改造 城市更新 受益公司', '</parameter>',
+    '</function>', '</tool_call>',
+  ].join('\n')
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) {
+      return Response.json({
+        model: 'qwen/qwen3.8-27b',
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: realContent } }],
+        usage: { prompt_tokens: 4901, completion_tokens: 123 },
+      })
+    }
+    return Response.json({
+      model: 'qwen/qwen3.8-27b',
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+      usage: { prompt_tokens: 20, completion_tokens: 6 },
+    })
+  }
+  try {
+    const env = groqTestEnv({ SEARCH_PROVIDER: 'none' })
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, {
+      tools, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.equal(out.toolRounds, 1)
+    assert.deepEqual(observed, ['search_web', 'search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+    const assistant = requests[1].messages.at(-3)
+    assert.equal(assistant.role, 'assistant')
+    assert.equal(assistant.content, '')
+    assert.equal(assistant.tool_calls.length, 2)
+    assert.deepEqual(JSON.parse(assistant.tool_calls[0].function.arguments), {
+      freshness: '7d', limit: '6.0', query: '房地产开发 以旧换新 城中村改造 A股 龙头',
+    })
+    assert.deepEqual(JSON.parse(assistant.tool_calls[1].function.arguments), {
+      freshness: '7d', limit: '6.0', query: '房地产 存量改造 城市更新 受益公司',
+    })
+    assert.equal(requests[1].messages.at(-2).role, 'tool')
+    assert.equal(requests[1].messages.at(-1).role, 'tool')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

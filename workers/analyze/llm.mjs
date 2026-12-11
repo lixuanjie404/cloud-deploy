@@ -77,6 +77,74 @@ function extractJson(text) {
   return null
 }
 
+/**
+ * 兼容 Qwen3.x 把工具调用写成 XML 而非 OpenAI tool_calls 的情况。
+ * 已知三种写法：
+ *   Hermes（Qwen3/Qwen2.5）：<tool_call>{"name":"foo","arguments":{...}}</tool_call>
+ *   Qwen3.5/3.6/3.8 模板：<tool_call><function=foo><parameter=k>v</parameter></function></tool_call>
+ *   Groq 实测：函数名是裸文本 function=foo（无尖括号），但仍带 </function> 收尾
+ * 仅当本轮下发了 tools 且正文含 <tool_call> 时启用；未在 tools 中的工具名不采信。
+ * 返回剥离 XML 后的正文（保留前后叙述）与 OpenAI 形态的 tool_calls。
+ */
+function parseXmlToolCalls(text, tools, meta = {}) {
+  const raw = String(text || '')
+  // 没下发 tools 时模型不可能知道工具名，此时正文里的 <tool_call> 当普通文本保留
+  if (!Array.isArray(tools) || !tools.length || !raw.includes('<tool_call>')) {
+    return { content: raw, tool_calls: [] }
+  }
+  const allowed = new Set(tools
+    .map((t) => t && t.function && t.function.name).filter(Boolean))
+  const calls = []
+  const blockRe = /<tool_call>([\s\S]*?)<\/tool_call>/g
+  const idPrefix = 'xml_c' + (meta.channelIndex || 0) + 'a' + (meta.attempt || 0)
+    + 'r' + (meta.round || 0) + '_'
+  let m
+  while ((m = blockRe.exec(raw))) {
+    const inner = String(m[1]).trim()
+    let name = ''
+    let args = null
+    let parsed = null
+    try { parsed = JSON.parse(inner) } catch { /* 不是 Hermes JSON 写法 */ }
+    if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && parsed.arguments !== undefined) {
+      name = parsed.name
+      if (typeof parsed.arguments === 'string') {
+        try { args = JSON.parse(parsed.arguments) } catch { args = parsed.arguments }
+      } else {
+        args = parsed.arguments
+      }
+    } else {
+      // 函数名两种写法都认：<function=foo> 与 Groq 实测的裸文本 function=foo
+      const nameMatch = /<\s*function\s*=\s*([^\s>]+)\s*>/.exec(inner)
+        || /(?:^|\n)\s*function\s*=\s*([^\s>\n]+)/.exec(inner)
+      if (!nameMatch) continue
+      name = nameMatch[1]
+      const bodyStart = nameMatch.index + nameMatch[0].length
+      const closeIdx = inner.indexOf('</function>', bodyStart)
+      const body = inner.slice(bodyStart, closeIdx < 0 ? inner.length : closeIdx)
+      args = {}
+      const pm = /<parameter=([^\s>]+)\s*>([\s\S]*?)<\/parameter>/g
+      let p
+      while ((p = pm.exec(body))) {
+        const val = String(p[2]).trim()
+        try {
+          const decoded = JSON.parse(val)
+          args[p[1]] = decoded !== null && typeof decoded === 'object' ? decoded : val
+        } catch { args[p[1]] = val }
+      }
+    }
+    if (!name || (allowed.size && !allowed.has(name))) continue
+    calls.push({
+      id: idPrefix + calls.length,
+      type: 'function',
+      function: { name, arguments: JSON.stringify(args && typeof args === 'object' ? args : {}) },
+    })
+  }
+  return {
+    content: raw.replace(blockRe, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(),
+    tool_calls: calls,
+  }
+}
+
 function invalidOutputError(msg) {
   const content = String(msg.content || '')
   const usage = msg.usage || {}
@@ -426,6 +494,9 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     const ct = res.headers.get('content-type') || ''
     if (ct.includes('text/event-stream')) {
       const s = await readChatStream(res, onEvent, traceBase)
+      const xml = parseXmlToolCalls(s.content, tools, traceBase)
+      const content = xml.content
+      const tool_calls = s.tool_calls.length ? s.tool_calls : xml.tool_calls
       const u = s.usage || {}
       if (limited) observeResponse(key, res, u)
       console.log('[llm:usage]', ch.model, 'finish=' + s.finish,
@@ -435,18 +506,18 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
       report('done', {
         httpStatus: res.status,
         finish: s.finish,
-        contentChars: s.content.length,
+        contentChars: content.length,
         usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
       })
       await recordLog('done', {
         httpStatus: res.status,
         finish: s.finish,
         usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
-        response: { content: s.content, toolCalls: s.tool_calls },
+        response: { content, toolCalls: tool_calls },
         reasoning: s.reasoningText,
       })
       return {
-        content: s.content, tool_calls: s.tool_calls, finish: s.finish,
+        content, tool_calls, finish: s.finish,
         _model: s.model || ch.model, reasoning: s.reasoningText, usage: s.usage,
       }
     }
@@ -454,6 +525,11 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     const choice0 = data && data.choices && data.choices[0]
     const message = (choice0 && choice0.message) || {}
     const reasoning = message.reasoning_content || message.reasoning || ''
+    // Qwen3.x 有时把工具调用写成 XML 放在 content 里，归一为 OpenAI tool_calls
+    const xml = parseXmlToolCalls(message.content, tools, traceBase)
+    const content = xml.content
+    const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : []
+    const tool_calls = rawToolCalls.length ? rawToolCalls : xml.tool_calls
     const u = (data && data.usage) || {}
     if (limited) observeResponse(key, res, u)
     const finish = (choice0 && choice0.finish_reason) || ''
@@ -465,19 +541,19 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     report('done', {
       httpStatus: res.status,
       finish,
-      contentChars: String(message.content || '').length,
+      contentChars: content.length,
       usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
     })
     await recordLog('done', {
       httpStatus: res.status,
       finish,
       usage: { promptTokens: u.prompt_tokens || 0, completionTokens: u.completion_tokens || 0 },
-      response: { content: message.content || '', toolCalls: message.tool_calls || [] },
+      response: { content, toolCalls: tool_calls },
       reasoning,
     })
     return {
-      content: message.content || '',
-      tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
+      content,
+      tool_calls,
       finish,
       _model: (data && data.model) || ch.model,
       reasoning,
