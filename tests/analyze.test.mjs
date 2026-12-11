@@ -923,3 +923,50 @@ test('Groq qwen3.8 真实响应：裸 function= 行 + 多个 tool_call 全部执
     globalThis.fetch = originalFetch
   }
 })
+
+test('Groq gpt-oss 无工具收尾轮强行调工具被 400 时，放开工具重试本轮', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  const toolMsg = {
+    role: 'assistant', content: '',
+    tool_calls: [{ id: 'call_x', type: 'function', function: { name: 'search_web', arguments: '{"query":"中际旭创 6G 光模块"}' } }],
+  }
+  const groqToolUseFailed = {
+    error: {
+      message: 'Tool choice is none, but model called a tool',
+      type: 'invalid_request_error',
+      code: 'tool_use_failed',
+      failed_generation: '{"name": "search_web", "arguments": {"query":"中际旭创 6G 光模块 新一代通信网","recency_days":30,"topn":10}}',
+    },
+  }
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    // 第 1、2 轮有工具预算；第 3 轮是收尾轮（无工具）→ 400；第 4 轮放开工具重试
+    if ([1, 2, 4].includes(requests.length)) {
+      return Response.json({ model: 'test-model', choices: [{ finish_reason: 'tool_calls', message: toolMsg }] })
+    }
+    if (requests.length === 3) {
+      return Response.json(groqToolUseFailed, { status: 400 })
+    }
+    return Response.json({
+      model: 'test-model',
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+    })
+  }
+  try {
+    const env = groqTestEnv({ SEARCH_PROVIDER: 'none' })
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, {
+      tools, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.equal(requests.length, 5)
+    assert.equal(requests[2].tools, undefined)          // 收尾轮本应无工具
+    assert.ok(Array.isArray(requests[3].tools))         // 400 后本轮放开工具重试
+    assert.deepEqual(observed, ['search_web', 'search_web', 'search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

@@ -38,6 +38,7 @@ function cardToMarkdown(card) {
   for (const line of lines) {
     if (line.startsWith('【')) out.push('### ' + line.replace(/^【|】$/g, ''))
     else if (/^(推演链|逻辑层面|投资顺序|核心标的|动态评估|候选标的)/.test(line)) out.push('\n**' + line + '**\n')
+    else if (/^[一二三四五六七八九十]+、/.test(line)) out.push('\n**' + line + '**\n')
     else if (line.startsWith('  ')) out.push('- ' + line.trim().replace(/^- /, ''))
     else if (line.startsWith('>')) out.push('\n> ' + line.replace(/^> /, ''))
     else if (line.trim()) out.push(line)
@@ -92,10 +93,11 @@ export async function handlePush(request, env) {
   const event = payload.event || {}
   const result = payload.result || {}
   const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
-  const card = result.card || renderCard({ event, result, candidates: result.candidates || [], date: today })
+  const card = payload.card || result.card || result.macroCard
+    || renderCard({ event, result, candidates: result.candidates || [], date: today })
   const text = cardToMarkdown(card)
 
-  const res = await sendDingTalk(env, { title: '催化推演', text })
+  const res = await sendDingTalk(env, { title: result.type === '宏观策略' ? '宏观策略消息分析' : '催化推演', text })
   if (!res.ok) return json({ ok: false, error: res.error }, 502)
   return json({ ok: true, errcode: 0 })
 }

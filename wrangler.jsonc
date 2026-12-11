@@ -37,6 +37,7 @@
 		// 仅未知阶段的兜底额度；主分析固定 20000、标的消歧固定 2048（见 workers/analyze/llm.mjs）
 		"LLM_MAX_TOKENS": "8192",
 		"TOOLS_MAX_ROUNDS": "2",
+		// 消息路由（workers/analyze/route.mjs）：固定由 LLM 分析，输出仍要过 enforceRoute 的层级硬规则
 		"ANALYSIS_TASK_TIMEOUT": "0",
 		// 联网搜索：zhihu 复用 SEARCH_API_KEY 或 ZHIHU_ACCESS_SECRET；未配置密钥时不向模型暴露 search_web。
 		"SEARCH_PROVIDER": "zhihu",

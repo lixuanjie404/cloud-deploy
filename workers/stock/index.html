@@ -750,6 +750,7 @@
       .cat-layer h4 { margin: 0 0 5px; font-size: 12px; color: var(--accent); }
       .cat-layer ul { margin: 0; padding-left: 18px; font-size: 11px; line-height: 1.7; }
       .cat-falsifier { font-size: 11px; color: var(--muted); border-top: 1px dashed var(--timeline-border); padding-top: 8px; margin-top: 8px; line-height: 1.6; }
+  .cat-macro-card { margin: 0; font-family: inherit; font-size: 11px; line-height: 1.75; white-space: pre-wrap; word-break: break-word; color: var(--text); }
       .cat-ref { color: var(--accent); font-size: 9px; font-weight: 600; cursor: help; vertical-align: super; }
       .cat-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
       .cat-table th { text-align: left; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--timeline-border); padding: 4px 5px; }
@@ -4299,7 +4300,34 @@
     })
   }
 
+  // 宏观策略分支：直接展示钉钉模板全文（总分与级别由后端确定性汇总）
+  function renderMacroDetail (d) {
+    const detail = catAnalysisHost()
+    const legendMap = {}
+    ;(d.sourceLegend || []).forEach(function (s) { legendMap[s.ref] = s.label })
+    const scores = (d.macro && d.macro.scores) || {}
+    const legendArr = d.sourceLegend || []
+    const legendBlock = legendArr.length
+      ? '<div class="cat-falsifier">来源角标：' + legendArr.map(function (x) {
+          return '<span class="cat-ref">[' + catEsc(x.ref) + ']</span> ' + catEsc(x.label)
+        }).join(' ｜ ') + '</div>'
+      : ''
+    detail.innerHTML =
+      '<h4 style="margin:0 0 8px;font-size:13px;">' + catEsc(d.theme || '宏观策略消息') +
+      '<span class="meta" style="font-size:11px;color:var(--muted);font-weight:normal;"> · ' + catEsc(d.type || '') +
+      (scores.total != null ? ' · 总分 ' + catEsc(scores.total) + '/100 · ' + catEsc(scores.level || '') : '') + '</span></h4>' +
+      '<div class="cat-layer"><h4>分析模板（推送钉钉用）</h4>' +
+      '<pre class="cat-macro-card">' + withRefs(d.macroCard || d.card || '', legendMap) + '</pre></div>' +
+      legendBlock +
+      '<div class="cat-falsifier">模型：' + catEsc(d.model || '') +
+      (d.cached ? ' · 缓存结果（' + catEsc(d.cachedAt || '') + '）' : '') + '</div>'
+    document.getElementById('catPush').disabled = false
+    document.getElementById('catReanalyze').disabled = false
+    document.getElementById('catMsg').textContent = '分析仅供参考，非买卖建议'
+  }
+
   function renderCatDetail (d) {
+    if (d && d.macro) { renderMacroDetail(d); return }
     const detail = catAnalysisHost()
     const legendMap = {}
     ;(d.sourceLegend || []).forEach(function (s) { legendMap[s.ref] = s.label })
@@ -4637,6 +4665,14 @@
     return {
       'main-analysis': '多阶推演（轮 A）',
       'stock-disambiguation': '还原提及标的',
+      'msgtype': '识别消息类型',
+      'macro-facts': '宏观 · 说事实',
+      'macro-expectation': '宏观 · 说预期差',
+      'macro-transmission': '宏观 · 说传导链',
+      'macro-mapping': '宏观 · 说资产映射',
+      'macro-pricing': '宏观 · 说定价与拥挤',
+      'macro-sustainability': '宏观 · 说可持续性',
+      'macro-conclusion': '宏观 · 结论与动作',
     }[stage] || stage || '分析'
   }
   function catReasoningView (p) {

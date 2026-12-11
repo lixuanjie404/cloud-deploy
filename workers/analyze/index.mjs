@@ -16,6 +16,9 @@ import { renderCard } from './card.mjs'
 import { eventKey, readAnalysisCache, writeAnalysisCache } from './cache.mjs'
 import { resolveMentionedStocks, resolveCoreTargets } from './resolve.mjs'
 import { TOOLS, prefetchSentiment, activeTools } from './tools.mjs'
+import { classifyMessageType } from './msgtype.mjs'
+import { routeMessageWithLlm } from './route.mjs'
+import { MACRO_TYPE, MACRO_STEP_TIMEOUT_MS, macroScores, renderMacroReport, runMacroPipeline } from './macro.mjs'
 import { pullOne } from '../cron.js'
 import { createAnalysisTrace } from './trace.mjs'
 import { ensureTimeBudget } from './budget.mjs'
@@ -55,6 +58,21 @@ async function backfillDaily(env, codes) {
     if (r.ok) ok++
   }
   console.log('[analyze] 日K补拉完成', ok + '/' + codes.length)
+}
+
+/** 低置信度路由不进库：缓存里只留复核标记与锚点原文，不落判定结果 */
+export function cachePayload(data) {
+  const route = data && data.route
+  if (!route || !route.needs_review) return data
+  return {
+    ...data,
+    route: {
+      pending_review: true,
+      review_reason: route.review_reason,
+      policy_anchor: route.policy_anchor,
+      route_note: route.route_note,
+    },
+  }
 }
 
 /**
@@ -103,25 +121,8 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   }
 
   try {
-  // 1. 板块列表 + 市场基础数据（并行）
-  step('boards', '读取板块与市场数据')
-  let [boards, market] = await Promise.all([
-    fetchConceptBoards(),
-    marketData(todayStr().replace(/-/g, '')),
-  ])
-  mark('boards+market', 'boards')
-  // 东财板块列表拉不到时用内置题材兜底（本机 fetch 偶发慢/失败，生产环境一般正常）
-  if (!boards || !boards.length) boards = FALLBACK_BOARDS
-  const boardNames = boards.map((b) => b.name)
-
-  // 2. 分类 + 预取情绪包（预取失败不影响主流程）+ 构造 prompt
-  step('prefetch', '准备情绪数据')
-  const classified = classifyEvent(event.title || event.content)
-  const sentimentPack = await prefetchSentiment(env, { date: todayStr().replace(/-/g, '') })
-  mark('prefetch', 'prefetch')
-  // 来源角标图例：预取包 + 每次工具调用（ref → 展示文案），供前端把 [H]/[T]/[P]/[W#] 渲染成可悬浮标注
+  // 来源角标图例 + 工具观测：宏观策略分支与六段式分支共用
   const sourceLegend = new Map()
-  for (const s of (sentimentPack && sentimentPack.legend) || []) sourceLegend.set(s.ref, s.label)
   const collectLegend = (out) => {
     if (!out || typeof out !== 'object') return
     if (out.ref && out.label) sourceLegend.set(out.ref, out.label)
@@ -141,6 +142,86 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   const tools = activeTools(env)
   const maxRounds = Math.min(8, Math.max(1, Number(env.TOOLS_MAX_ROUNDS) || 2))
   const toolNames = tools.map((t) => t.function.name)
+  const legendArr = () => Array.from(sourceLegend.entries()).map(([ref, label]) => ({ ref, label }))
+
+  // 0. 消息路由：先锚点、后主题、再落点；policy_anchor 非空时主类型锁定 L1，主题与标的只作次类型
+  step('route', '消息路由')
+  // 路由固定走 LLM 分析，不再提供规则模式开关
+  const route = await routeMessageWithLlm(event, env, { onEvent: observe, logContext, signal, deadline, timeoutMs: MACRO_STEP_TIMEOUT_MS })
+  console.log('[route] ' + route.primary_type + ' | 次类型=' + (route.secondary_types.join(',') || '无') + ' | ' + route.route_note)
+  mark('消息路由', 'route')
+  await check()
+
+  // 0.1 消息类型识别：宏观策略走七步分支，其余类型保持六段式推演路径
+  step('msgtype', '识别消息类型')
+  const messageType = await classifyMessageType(event, env, {
+    onEvent: observe,
+    providers,
+    logContext,
+    signal,
+    deadline,
+    timeoutMs: MACRO_STEP_TIMEOUT_MS,
+  })
+  mark('识别消息类型', 'msgtype')
+  await check()
+
+  if (messageType.type === MACRO_TYPE) {
+    const macro = await runMacroPipeline(event, env, {
+      step, mark, check, onTool, onEvent: observe, providers, logContext, signal, deadline, tools,
+    })
+    const analysisTrace = trace.finish('done')
+    console.log('[analysis_trace]', JSON.stringify(analysisTrace))
+    const card = renderMacroReport(macro)
+    const facts = macro.facts || {}
+    const conclusion = macro.conclusion || {}
+    const scores = macroScores(macro)
+    const data = {
+      schemaVersion: 2,
+      type: MACRO_TYPE,
+      messageType,
+      route,
+      event: { type: facts.subType || MACRO_TYPE, summary: facts.summary || event.title || '', entities: facts.markets || [] },
+      theme: facts.summary || event.title || '宏观策略消息',
+      conclusion: conclusion.spoken || '',
+      macro: { ...macro, scores },
+      macroCard: card,
+      card,
+      logicLayer: null,
+      logicEssence: '',
+      investmentOrder: null,
+      coreTargets: [],
+      boards: [],
+      candidates: [],
+      mentionedStocks: [],
+      confidence: typeof conclusion.confidence === 'number' ? conclusion.confidence : null,
+      sentiment: null,
+      sourceLegend: legendArr(),
+      model: macro.model || '',
+      trace: analysisTrace,
+    }
+    step('cache', '写入分析结果', false)
+    await writeAnalysisCache(env, key, cachePayload(data))
+    mark('writeCache', 'cache', false)
+    return data
+  }
+
+  // 1. 板块列表 + 市场基础数据（并行）
+  step('boards', '读取板块与市场数据')
+  let [boards, market] = await Promise.all([
+    fetchConceptBoards(),
+    marketData(todayStr().replace(/-/g, '')),
+  ])
+  mark('boards+market', 'boards')
+  // 东财板块列表拉不到时用内置题材兜底（本机 fetch 偶发慢/失败，生产环境一般正常）
+  if (!boards || !boards.length) boards = FALLBACK_BOARDS
+  const boardNames = boards.map((b) => b.name)
+
+  // 2. 分类 + 预取情绪包（预取失败不影响主流程）+ 构造 prompt
+  step('prefetch', '准备情绪数据')
+  const classified = classifyEvent(event.title || event.content)
+  const sentimentPack = await prefetchSentiment(env, { date: todayStr().replace(/-/g, '') })
+  mark('prefetch', 'prefetch')
+  for (const s of (sentimentPack && sentimentPack.legend) || []) sourceLegend.set(s.ref, s.label)
   const messages = withToolGuidance(
     buildMessages(event, boardNames, classified, sentimentPack),
     maxRounds,
@@ -187,7 +268,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   mark('mapAndConfirm(标的映射)', 'mapping')
   await check()
 
-  const legendArr = Array.from(sourceLegend.entries()).map(([ref, label]) => ({ ref, label }))
+  const legend = legendArr()
   const analysisTrace = trace.finish('done')
   console.log('[analysis_trace]', JSON.stringify(analysisTrace))
   const analyzed = {
@@ -204,6 +285,8 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   const data = {
     schemaVersion: 2,
     type: classified.type,
+    messageType,
+    route,
     event: analyzed.event || {},
     theme: analyzed.theme,
     conclusion: analyzed.conclusion,
@@ -216,14 +299,14 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
     mentionedStocks,
     confidence: analyzed.confidence,
     sentiment: analyzed.sentiment || null,
-    sourceLegend: legendArr,
+    sourceLegend: legend,
     candidates,
     model: analyzed._model || '',
     trace: analysisTrace,
-    card: renderCard({ event, result: analyzed, candidates, sourceLegend: legendArr, date: todayStr() }),
+    card: renderCard({ event, result: analyzed, candidates, sourceLegend: legend, date: todayStr() }),
   }
   step('cache', '写入分析结果', false)
-  await writeAnalysisCache(env, key, data)
+  await writeAnalysisCache(env, key, cachePayload(data))
   mark('writeCache', 'cache', false)
   return data
   } catch (err) {

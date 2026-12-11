@@ -129,6 +129,28 @@ npm run dev
 
 **模型优先级链**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`（当前 `openrouter,groq,moma`；本地 `.dev.vars` 覆盖为 `moma,openrouter,groq`，见「配置」节的本地覆盖模式），密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底。
 
+### 消息类型识别与宏观策略分支（2026-12-11）
+
+分析第一步先识别消息类型（`workers/analyze/msgtype.mjs`，LLM 分类，八类：宏观策略 / 复盘 / 主题观点 / 资讯汇总 / 政策 / 文件图片分享 / 其他[券商研报、快报、公司调研、交流纪要]）。识别失败按「其他」处理，不阻断分析；其余七类保持上面的六段式路径不变。
+
+识别为**宏观策略**时走 `workers/analyze/macro.mjs` 的七步分支：说事实（必须联网交叉验证并记录网页链接）→ 预期差 → 传导链 → 资产映射 → 定价与拥挤 → 可持续性 → 结论与动作。每步是一次独立的 `chatWithTools` 调用（带工具、不设工具轮次上限，只靠任务 deadline 收尾），**每轮 LLM 调用固定 10 分钟超时**（`MACRO_STEP_TIMEOUT_MS`，经 `chatOnce` 的 `options.timeoutMs` 覆盖全局 `LLM_TIMEOUT`），任务总超时保持 `ANALYSIS_TASK_TIMEOUT=0` 关闭以允许多轮。后一步会带上前面步骤的结论 JSON。
+
+- **总分由代码确定性汇总**（预期差 30 / 传导 20 / 映射 20 / 定价 15 / 可持续 15），各维按上限截断，模型自报的总分不采信；级别：80+ 强信号、65-79 中等、50-64 弱、<50 噪声。
+- **钉钉模板**由 `renderMacroReport` 按用户给定的九段结构纯代码渲染（`macroCard` 同时写入 `card`，`/api/push` 直接复用），不依赖模型排版。模板原文含「股市 / A股 / 债市」等字样，属用户指定的推送文案，仅出现在分析面板与钉钉推送里，不进首屏。
+- 前端 `renderMacroDetail` 直接展示模板全文；响应里 `macro` 字段承载结构化结果，`coreTargets/boards/candidates` 为空数组。
+
+### 消息路由：先锚点、后主题、再落点（2026-12-11）
+
+`workers/analyze/route.mjs` 是多标签路由器，已接入 `runPipeline` 的第 0 步（`step('route')`，先于消息类型识别），结果随响应 `data.route` 返回。路由固定由 LLM 分析（`routeMessageWithLlm`），输出仍要过 `enforceRoute` 的层级硬规则。
+
+- 顺序固定：Step1 政策锚点（会议 / 规划 / 专有提法 / 量级信号 / 部委主体五类结构，命中 ≥ `MIN_ANCHOR_CLASSES`=2 才算存在锚点）→ Step2 行业主题写入 `theme` → Step3 公司与评级/盈利预测共现写入 `recommendation` → Step4 `transmission_chain` → Step5 按层级定 `primary_type` 并输出多标签。
+- 层级优先级 L1 政策 > L2 行业 > L3 公司 > L4 观点；标签白名单 `ROUTE_LABELS`（`L1_产业政策` / `L1_宏观政策` / `L2_行业主题` / `L3_公司动态` / `L4_研报推荐` / `L4_主题观点`），非法标签直接丢弃、不会成为主类型。
+- 硬规则在 `enforceRoute` 里执行，LLM 与规则两条路径都要过：`policy_anchor` 非空 → 主类型必须为 L1，模型给的主题/观点主类型降为 `secondary_types`；模型漏报锚点时由规则扫描兜底（必检字段）；主类型被改写扣 0.2 置信度，模型主类型是非法标签时置信度封顶 0.5。
+- `policy_weight` 由命中的锚点类权重确定性汇总（会议 .3 / 规划 .25 / 提法 .2 / 量级 .15 / 部委 .15，上限 1）；`route_note` 始终输出主类型判定依据。
+- 置信度 < `REVIEW_THRESHOLD`=0.7 → `needs_review=true`、`persistable=false`；写缓存时经 `cachePayload` 只留 `pending_review` 标记、`review_reason`、`policy_anchor` 与 `route_note`，**判定结果（primary_type / secondary_types）不落库**。响应里仍返回完整 `route`。没有独立复核队列表，人工复核靠该标记。
+- 外部主题词表只能补 `theme`（`routeMessage(input, { themeLexicon })`），词表再大也不改变层级——判定靠顺序与层级，不靠堆关键词。
+- 回归：`npm run route:regression`（规则路径 5 条断言；`--live` 走真实 LLM；`--sample-db 20` 从 `dingtalk_message` 抽含锚点历史消息统计保留率；`--sample file.json` 用本地样本）。远程库单行回传约 150ms，抽样窗口固定 300 行。
+
 ### 今日进度 · 量能图
 
 原来内嵌的 `https://www.duanxianxia.cn/web/amount` 依赖腾讯分时接口 `web.ifzq.gtimg.cn`，该接口现在返回 501 + WAF 跳转页，导致图表空白。现改为内嵌同源的 `/amount`（`workers/stock/amount.html`），数据走 `GET /api/intraday/amount`，由 Worker 代理东方财富分时接口（`push2.eastmoney.com`），并带一次重试。

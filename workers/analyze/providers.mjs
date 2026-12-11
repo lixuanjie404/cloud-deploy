@@ -25,7 +25,8 @@ export const HOST_LIMITS = {
     rpd: 1000,
     tpd: 200000,
     maxCompletionTokens: 16384,
-    maxToolRounds: 1,
+    // gpt-oss 会为每个核心标的补检索，1 轮不够；收尾轮强行调工具会被 Groq 400
+    maxToolRounds: 2,
     toolResultChars: 1200,
     compact: true,
   },
