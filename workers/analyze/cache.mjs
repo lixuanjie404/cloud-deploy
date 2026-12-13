@@ -69,6 +69,25 @@ export function eventKey(event) {
   return 'h:' + hash32(raw, 2166136261) + hash32(raw, 0x811c9dc5 ^ 0x9e3779b9)
 }
 
+/** 批量查询已有分析结果的事件键，返回 Set；表不存在或查询失败返回空 Set */
+export async function findCachedEventKeys(env, keys) {
+  const found = new Set()
+  if (!keys || !keys.length) return found
+  try {
+    return await withCacheDb(env, async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT event_key FROM catalyst_analysis_cache WHERE event_key IN (?)',
+        [keys],
+      )
+      for (const r of rows) found.add(String(r.event_key))
+      return found
+    })
+  } catch (err) {
+    console.warn('[analyze-cache] 批量查询分析标记失败: ' + String(err.message || err).slice(0, 200))
+    return found
+  }
+}
+
 /** 命中返回 { payload, cachedAt }，未命中或出错返回 null */
 export async function readAnalysisCache(env, key) {
   try {

@@ -14,6 +14,7 @@ import { reasonEvent } from './llm.mjs'
 import { matchBoard, mapAndConfirm, marketData } from './mapping.mjs'
 import { renderCard } from './card.mjs'
 import { eventKey, readAnalysisCache, writeAnalysisCache } from './cache.mjs'
+import { findActiveTaskByEvent } from './taskstore.mjs'
 import { resolveMentionedStocks, resolveCoreTargets } from './resolve.mjs'
 import { TOOLS, prefetchSentiment, activeTools } from './tools.mjs'
 import { classifyMessageType } from './msgtype.mjs'
@@ -162,7 +163,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
     deadline,
     timeoutMs: MACRO_STEP_TIMEOUT_MS,
   })
-  mark('识别消息类型', 'msgtype')
+  mark('识别消息类型：' + messageType.type, 'msgtype')
   await check()
 
   if (messageType.type === MACRO_TYPE) {
@@ -330,12 +331,21 @@ export async function handleAnalyzeCache(request, env) {
   if (!event || !(event.title || event.content)) {
     return json({ ok: false, error: '缺少 event.title / event.content' }, 400)
   }
-  const hit = await readAnalysisCache(env, eventKey(event))
+  const key = eventKey(event)
+  const hit = await readAnalysisCache(env, key)
+  // 未命中缓存时带上同消息进行中的任务，便于前端在分析完成后自动展示结果
+  let active = null
+  if (!hit) {
+    try { active = await findActiveTaskByEvent(env, key) } catch (err) {
+      console.warn('[analyze-cache] 查询进行中任务失败: ' + String(err.message || err).slice(0, 200))
+    }
+  }
   return json({
     ok: true,
     cached: !!hit,
     result: hit ? { ...hit.payload, cached: true, cachedAt: hit.cachedAt } : null,
     cachedAt: hit ? hit.cachedAt : '',
+    active: active ? { id: active.id, status: active.status } : null,
   })
 }
 

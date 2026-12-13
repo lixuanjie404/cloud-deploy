@@ -10,6 +10,8 @@
 import { createConnection } from 'mysql2/promise'
 import { connectionOptions } from './kline.js'
 import { fetchXinhua } from './fetch/xinhua.mjs'
+import { eventKey, findCachedEventKeys } from './analyze/cache.mjs'
+import { findDoneTaskEventKeys } from './analyze/taskstore.mjs'
 
 function json(body, status = 200, cache = 'no-store') {
   return new Response(JSON.stringify(body), {
@@ -20,6 +22,17 @@ function json(body, status = 200, cache = 'no-store') {
       'Access-Control-Allow-Origin': '*',
     },
   })
+}
+
+/** 给事件标注「已有 AI 分析」：命中分析缓存或已有成功任务均视为已分析；查询失败一律降级为未分析 */
+async function markAnalyzed(env, events) {
+  if (!events || !events.length) return events || []
+  const keys = events.map((e) => eventKey(e))
+  const [cached, done] = await Promise.all([
+    findCachedEventKeys(env, keys),
+    findDoneTaskEventKeys(env, keys),
+  ])
+  return events.map((e, i) => ({ ...e, analyzed: cached.has(keys[i]) || done.has(keys[i]) }))
 }
 
 /** 钉钉正文首行多为模板（#### 每日调研 / > 发布人），跳过取首个实质行作标题 */
@@ -148,12 +161,14 @@ export async function handleEvents(request, env, url) {
         events = events.filter((e) =>
           [e.title, e.content, e.summary].some((v) => String(v || '').toLowerCase().includes(needle)))
       }
+      events = await markAnalyzed(env, events)
       return json({ ok: true, source, q, count: events.length, events, hasMore: false, nextOffset: 0 }, 200, 'no-store')
     }
 
     const result = await readDingtalk(env, limit, offset, days, q)
     if (result.error) return json({ ok: false, error: result.error }, 503)
-    return json({ ok: true, source, q, count: result.events.length, events: result.events, hasMore: result.hasMore, nextOffset: result.nextOffset }, 200, 'no-store')
+    const events = await markAnalyzed(env, result.events)
+    return json({ ok: true, source, q, count: events.length, events, hasMore: result.hasMore, nextOffset: result.nextOffset }, 200, 'no-store')
   } catch (err) {
     return json({ ok: false, error: String(err.message || err).slice(0, 300) }, 500)
   }

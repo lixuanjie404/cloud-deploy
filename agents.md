@@ -123,7 +123,7 @@ npm run dev
 4. **Trace 与质量基线**：`trace.mjs` 记录阶段、LLM 通道/轮次/用量、工具脱敏参数与结果摘要；成功结果含 `trace`，异步任务含 `progress.trace`。固定事件集与客观指标见 `tests/fixtures/analysis-baseline.json`、`workers/analyze/quality.mjs`，运行 `npm test` / `npm run eval:analysis -- <results.json>`。
 5. **分析缓存与任务复用**：异步提交接口在非 `refresh` 时依次复用 `catalyst_analysis_cache`、同事件 queued/running 任务、最近一次 done 任务结果；只有显式“重新分析”才取消旧任务并重跑。后台任务抢占成功后也会再查一次缓存，避免并发提交导致重复 LLM 调用。任务总超时由 `ANALYSIS_TASK_TIMEOUT` 控制，默认 `0`（关闭，不因累计耗时终止任务）；需要时可设为 180–1800 秒。单次 LLM 请求仍默认 300s，超时会中断请求并保存失败 Trace；最近 3 次超时请求的脱敏可复现报文保存在 `progress.llmFailures`，失败任务详情支持展开和复制。
 
-工具（`workers/analyze/tools.mjs`）：get_hot_stocks（hot_stock 多源聚合，5min 缓存）、get_stock_heat（人气排名+涨跌幅+连板/炸板）、get_hot_topics（涨停原因计数+概念板块涨幅榜）、search_web（知乎搜索，10min 缓存）。`activeTools` 只在 provider 真实可用且配置密钥时暴露 `search_web`；知乎 provider 优先使用 `SEARCH_API_KEY`，未设置时复用 `ZHIHU_ACCESS_SECRET`。硬性纪律：sentiment 无数据时整块 null 禁止编造；网络情绪只调整 confidence 与提示风险，禁止改变 layers 方向（templates.mjs 约束 7）。
+工具（`workers/analyze/tools.mjs`）：get_hot_stocks（hot_stock 多源聚合，5min 缓存）、get_stock_heat（人气排名+涨跌幅+连板/炸板）、get_hot_topics（涨停原因计数+概念板块涨幅榜）、search_web（知乎开放平台 global_search 全网搜索，10min 缓存）。`activeTools` 只在 provider 真实可用且配置密钥时暴露 `search_web`；知乎 provider 优先使用 `SEARCH_API_KEY`，未设置时复用 `ZHIHU_ACCESS_SECRET`。硬性纪律：sentiment 无数据时整块 null 禁止编造；网络情绪只调整 confidence 与提示风险，禁止改变 layers 方向（templates.mjs 约束 7）。
 
 **来源角标**：数据支撑结论使用 `[H]`（人气榜）、`[T]`（题材热度）、`[P]`（标的热度）、`[W编号]`（网络检索）。`index.mjs` 收集 ref→label 为 `sourceLegend`，卡片和弹窗渲染图例。质量脚本会校验角标是否存在，但生产硬门槛尚待实施。
 

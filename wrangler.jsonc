@@ -38,6 +38,8 @@
 		"LLM_MAX_TOKENS": "8192",
 		"TOOLS_MAX_ROUNDS": "2",
 		// 消息路由（workers/analyze/route.mjs）：固定由 LLM 分析，输出仍要过 enforceRoute 的层级硬规则
+		// 路由输出预算：思考 token 与 JSON 正文共用，推理型通道（如 glm-5.3）需留足，否则 finish=length
+		"ROUTE_MAX_TOKENS": "8192",
 		"ANALYSIS_TASK_TIMEOUT": "0",
 		// 联网搜索：zhihu 复用 SEARCH_API_KEY 或 ZHIHU_ACCESS_SECRET；未配置密钥时不向模型暴露 search_web。
 		"SEARCH_PROVIDER": "zhihu",
@@ -49,6 +51,7 @@
 		"REPORT_OUTLOOK_TIMEOUT": "90",
 		/**
 		 * LLM 通道链：逗号分隔的通道 ID，顺序即优先级；第一个失败后自动切下一个。
+		 * 阶段专用链 LLM_CHAIN_<STAGE> 优先于全局链（当前 MSGTYPE = 消息类型分类器）。
 		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
 		 *   moma       —— 移动云 glm-5.3（thinking 保持 enabled，需 MOVACLOUD_KEY）
 		 *   groq       —— Groq openai/gpt-oss-120b（需 GROQ_API_KEY；reasoning_effort=medium + include_reasoning，联网走内置 browser_search 与 search_web 工具）
@@ -59,7 +62,9 @@
 		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
 		 * 三项缺一则跳过该通道。能力特性（如 moma 的 thinking）由代码模板提供。
 		 */
-		"LLM_CHAIN": "groq,openrouter,moma",
+		"LLM_CHAIN": "moma,openrouter",
+		// 消息类型分类器单独走 Groq（轻任务，不与主链路抢额度）
+		"LLM_CHAIN_MSGTYPE": "groq",
 		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
 		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
 		"LLM_GROQ_MODELS": "openai/gpt-oss-120b",

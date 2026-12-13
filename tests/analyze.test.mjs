@@ -196,6 +196,23 @@ test('知乎直答不再注册为 LLM 通道', () => {
   assert.deepEqual(providers.map((provider) => provider.base), ['https://unit.test/v1'])
 })
 
+test('阶段专用链优先于全局链：msgtype 走 Groq，主链路仍用全局链', () => {
+  const env = {
+    LLM_CHAIN: 'openrouter',
+    LLM_CHAIN_MSGTYPE: 'groq',
+    LLM_GROQ_BASE: 'https://groq.unit.test/v1',
+    LLM_GROQ_KEY_ENV: 'TEST_KEY',
+    LLM_GROQ_MODELS: 'openai/gpt-oss-120b',
+    LLM_OPENROUTER_BASE: 'https://openrouter.unit.test/v1',
+    LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+    LLM_OPENROUTER_MODELS: 'openrouter/free',
+    TEST_KEY: 'test-key',
+  }
+  assert.deepEqual(normalizeProviders(env, null, 'msgtype').map((p) => p.base), ['https://groq.unit.test/v1'])
+  assert.deepEqual(normalizeProviders(env, null, 'main-analysis').map((p) => p.base), ['https://openrouter.unit.test/v1'])
+  assert.deepEqual(normalizeProviders(env).map((p) => p.base), ['https://openrouter.unit.test/v1'])
+})
+
 test('搜索工具仅在适配器真实可用时暴露', () => {
   assert.equal(searchCapability({ SEARCH_PROVIDER: 'none' }).ready, false)
   assert.equal(searchCapability({ SEARCH_PROVIDER: 'tavily' }).ready, false)
@@ -213,16 +230,18 @@ test('未实现的搜索适配器返回明确错误', async () => {
   assert.match(out.error, /尚未实现/)
 })
 
-test('知乎搜索工具完成鉴权、时间窗过滤、结果归一化与缓存', async () => {
+test('知乎全网搜索工具完成鉴权、时间窗过滤、结果归一化与缓存', async () => {
   const originalFetch = globalThis.fetch
   let calls = 0
   globalThis.fetch = async (input, init) => {
     calls++
     const url = new URL(String(input))
-    assert.equal(url.origin + url.pathname, 'https://developer.zhihu.com/api/v1/content/zhihu_search')
+    assert.equal(url.origin + url.pathname, 'https://developer.zhihu.com/api/v1/content/global_search')
     assert.equal(url.searchParams.get('Query'), 'RAG 评测')
     assert.equal(url.searchParams.get('Count'), '5')
-    assert.match(url.searchParams.get('SortBy'), /^CreateTime:desc:\(\d+,\)$/)
+    assert.match(url.searchParams.get('Filter'), /^publish_time>=\d+$/)
+    assert.equal(url.searchParams.get('SearchDB'), 'all')
+    assert.equal(url.searchParams.get('SortBy'), null)
     assert.equal(init.headers.Authorization, 'Bearer zhihu-secret')
     assert.match(init.headers['X-Request-Timestamp'], /^\d+$/)
     assert.equal(init.headers['Content-Type'], 'application/json')
@@ -233,14 +252,15 @@ test('知乎搜索工具完成鉴权、时间窗过滤、结果归一化与缓�
         HasMore: false,
         Items: [{
           Title: 'RAG 评测方法综述',
-          ContentType: 'Article',
+          ContentType: 'Answer',
           ContentID: '123',
-          ContentText: '本文介绍主流 RAG 评测框架。',
-          Url: 'https://zhuanlan.zhihu.com/p/123',
+          ContentText: '本文介绍<em>主流 RAG</em>评测框架。',
+          Url: 'https://www.zhihu.com/answer/123',
           CommentCount: 15,
           VoteUpCount: 128,
           AuthorName: '张三',
-          CreateTime: 1710000000,
+          EditTime: 1710000000,
+          AuthorityLevel: '3',
         }],
       },
     })
@@ -250,10 +270,14 @@ test('知乎搜索工具完成鉴权、时间窗过滤、结果归一化与缓�
     const args = JSON.stringify({ query: 'RAG 评测', freshness: '7d', limit: 5 })
     const out = await executeTool('search_web', args, env)
     assert.equal(out.ref, 'W')
+    assert.equal(out.label, '知乎·全网搜索')
     assert.equal(out.items[0].ref, 'W1')
     assert.equal(out.items[0].title, 'RAG 评测方法综述')
-    assert.equal(out.items[0].source, '知乎')
+    assert.equal(out.items[0].source, '知乎全网')
+    assert.equal(out.items[0].snippet, '本文介绍主流 RAG评测框架。')
     assert.equal(out.items[0].date, '2024-03-09')
+    assert.equal(out.items[0].authority, '3')
+    assert.equal(out.hasMore, false)
     assert.equal(JSON.stringify(out).includes('zhihu-secret'), false)
     const cached = await executeTool('search_web', args, env)
     assert.deepEqual(cached, out)
@@ -263,7 +287,7 @@ test('知乎搜索工具完成鉴权、时间窗过滤、结果归一化与缓�
   }
 })
 
-test('知乎搜索 API 业务错误返回给模型且不缓存', async () => {
+test('知乎全网搜索 API 业务错误返回给模型且不缓存', async () => {
   const originalFetch = globalThis.fetch
   let calls = 0
   globalThis.fetch = async () => {
@@ -549,23 +573,22 @@ test('非流式请求携带固定温度、分阶段输出额度与 GPT-OSS 推�
   }
 })
 
-test('OpenRouter 免费路由关闭推理，截断的 JSON 不会被视为成功', async () => {
+test('OpenRouter 免费路由关闭推理，截断的 JSON 直接失败且不原地重试', async () => {
   const originalFetch = globalThis.fetch
   const requests = []
   const llmEvents = []
   globalThis.fetch = async (_url, init) => {
     requests.push(JSON.parse(init.body))
-    const truncated = requests.length === 1
     return Response.json({
       model: 'openrouter/free',
       choices: [{
-        finish_reason: truncated ? 'length' : 'stop',
+        finish_reason: 'length',
         message: { content: JSON.stringify({ boards: [] }) },
       }],
       usage: {
         prompt_tokens: 10,
-        completion_tokens: truncated ? 256 : 8,
-        completion_tokens_details: { reasoning_tokens: truncated ? 256 : 0 },
+        completion_tokens: 256,
+        completion_tokens_details: { reasoning_tokens: 256 },
       },
     })
   }
@@ -578,15 +601,19 @@ test('OpenRouter 免费路由关闭推理，截断的 JSON 不会被视为成功
       TEST_KEY: 'test-key',
       LLM_TIMEOUT: '1000',
     }
-    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, {
-      isValid: (value) => Array.isArray(value.boards),
-      onEvent: (type, payload) => { if (type === 'trace_llm') llmEvents.push(payload) },
-      traceMeta: { stage: 'main-analysis' },
-    })
-    assert.deepEqual(out.parsed, { boards: [] })
-    assert.equal(requests.length, 2)
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], env, {
+        isValid: (value) => Array.isArray(value.boards),
+        onEvent: (type, payload) => { if (type === 'trace_llm') llmEvents.push(payload) },
+        traceMeta: { stage: 'main-analysis' },
+      }),
+      (err) => {
+        assert.equal(err.code, 'LLM_OUTPUT_TRUNCATED')
+        return true
+      },
+    )
+    assert.equal(requests.length, 1)
     assert.equal(requests[0].reasoning.effort, 'none')
-    assert.equal(requests[1].reasoning.effort, 'none')
     assert.equal(llmEvents[0].finish, 'length')
     assert.equal(llmEvents[0].contentChars, JSON.stringify({ boards: [] }).length)
   } finally {

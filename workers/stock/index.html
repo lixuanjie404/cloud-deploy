@@ -735,6 +735,7 @@
       .cat-event .t { font-size: 12px; line-height: 1.5; }
       .cat-event .m { font-size: 10px; color: var(--muted); margin-top: 4px; }
       .cat-img-flag { color: var(--accent); font-size: 10px; }
+      .cat-analyzed { font-size: 12px; line-height: 1.4; margin-left: 5px; color: var(--accent); white-space: nowrap; cursor: help; }
       .cat-message-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
       .cat-message-title { flex: 1; font-size: 13px; font-weight: 600; line-height: 1.5; }
       .cat-message-meta { font-size: 10px; color: var(--muted); margin-bottom: 10px; }
@@ -823,7 +824,8 @@
       .cat-elapsed { font-size: 11px; color: var(--accent); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
       .cat-steps { position: relative; margin: 0; padding: 0 0 0 20px; list-style: none; }
       .cat-steps:before { content: ""; position: absolute; left: 6px; top: 6px; bottom: 6px; width: 1px; background: var(--timeline-border); }
-      .cat-step { position: relative; display: flex; align-items: center; gap: 8px; padding: 5px 0; color: var(--muted); }
+      .cat-step { position: relative; padding: 5px 0; color: var(--muted); }
+      .cat-step-row { display: flex; align-items: center; gap: 8px; }
       .cat-step:before { content: ""; position: absolute; left: -18px; top: 11px; width: 7px; height: 7px; border-radius: 50%; background: var(--timeline-border); box-shadow: 0 0 0 3px var(--card); }
       .cat-step.is-running { color: var(--text); }
       .cat-step.is-running:before { background: var(--accent); }
@@ -831,6 +833,10 @@
       .cat-step.is-done:before { background: #2e9e5b; }
       .cat-step-label { flex: 1; }
       .cat-step-ms { font-size: 10px; color: var(--muted); }
+      .cat-step-reasoning { margin: 2px 0 4px; }
+      .cat-step-reasoning:empty { display: none; }
+      .cat-step-reasoning .cat-thinking { margin: 6px 0 2px; }
+      .cat-reasoning-list:empty { display: none; }
       .cat-thinking { margin-top: 12px; border: 1px solid var(--timeline-border); border-radius: 6px; background: var(--card); }
       .cat-thinking summary { cursor: pointer; padding: 7px 10px; font-size: 11px; color: var(--muted); list-style: none; }
       .cat-thinking summary::-webkit-details-marker { display: none; }
@@ -4126,9 +4132,25 @@
     // 单来源页签下来源标签冗余，省略
     const badge = catSource === 'both' ? '<span class="cat-src">' + catEsc(e.source || '?') + '</span>' : ''
     const imgFlag = Array.isArray(e.images) && e.images.length ? ' <span class="cat-img-flag">[图]</span>' : ''
+    // 已有 AI 分析结果（缓存或成功任务）时打标记，便于在列表里一眼识别
+    const analyzedFlag = e.analyzed ? ' <span class="cat-analyzed" title="已有 AI 分析结果">✓</span>' : ''
     return '<div class="cat-event" data-idx="' + i + '">' +
-      '<div class="t">' + badge + catEsc(t) + imgFlag + '</div>' +
+      '<div class="t">' + badge + catEsc(t) + imgFlag + analyzedFlag + '</div>' +
       '<div class="m">' + catEsc(e.time || '') + '</div></div>'
+  }
+  // 分析结果落地后给事件源列表项补上「AI 已分析」标记，不必重新加载列表
+  function catMarkAnalyzed (idx) {
+    if (!(idx >= 0)) return
+    if (catEvents[idx]) catEvents[idx].analyzed = true
+    const el = document.querySelector('.cat-event[data-idx="' + idx + '"]')
+    if (!el || el.querySelector('.cat-analyzed')) return
+    const t = el.querySelector('.t')
+    if (!t) return
+    const flag = document.createElement('span')
+    flag.className = 'cat-analyzed'
+    flag.title = '已有 AI 分析结果'
+    flag.textContent = '✓'
+    t.appendChild(flag)
   }
   // 分析结果宿主：消息模块下方的独立容器，进度/思考/结果都渲染到这里
   function catAnalysisHost () {
@@ -4209,11 +4231,23 @@
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ event: e })
     }).then(function (d) {
-      if (seq !== catAnalyzeSeq || !d.cached || !d.result) return
-      catResult = d.result
-      renderCatDetail(d.result)
-      const btn = document.querySelector('[data-cat-analyze]')
-      if (btn) btn.textContent = '重新分析'
+      if (seq !== catAnalyzeSeq) return
+      if (d.cached && d.result) {
+        catResult = d.result
+        renderCatDetail(d.result)
+        const btn = document.querySelector('[data-cat-analyze]')
+        if (btn) btn.textContent = '重新分析'
+        return
+      }
+      // 命中同消息进行中的任务：接管轮询，分析完成后自动渲染结果
+      if (d.active && d.active.id) {
+        catBusy = true
+        const host = catAnalysisHost()
+        host.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>' +
+          (d.active.status === 'queued' ? '排队中' : '后台分析中') + '…</div>'
+        document.getElementById('catReanalyze').disabled = true
+        catStartPoll(d.active.id, seq, host)
+      }
     }).catch(function () { /* 查询失败保持未分析态，不影响消息展示 */ })
   }
   function loadCatEvents (reset) {
@@ -4327,6 +4361,7 @@
   }
 
   function renderCatDetail (d) {
+    catMarkAnalyzed(catCurrentIdx)
     if (d && d.macro) { renderMacroDetail(d); return }
     const detail = catAnalysisHost()
     const legendMap = {}
@@ -4530,6 +4565,10 @@
     if (btn) btn.classList.remove('is-active')
     placeCatDialog()
   }
+  // 任务结束后刷新抽屉状态；抽屉未打开时不发请求
+  function catRefreshTaskList () {
+    if ($('#catTaskDrawer').hasClass('show')) catLoadTaskList()
+  }
   function catLoadTaskList () {
     const box = document.getElementById('catTaskList')
     box.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>加载任务列表…</div>'
@@ -4621,7 +4660,16 @@
     document.getElementById('catMsg').textContent = '任务状态：failed' + (task.error ? ' · ' + String(task.error).slice(0, 120) : '')
   }
   function catOpenTask (id) {
+    // 切换任务详情：停掉旧轮询，避免旧任务进度写入当前页面
+    catCancelAnalysis()
+    const seq = catAnalyzeSeq
+    catBusy = true
+    catResult = null
+    document.getElementById('catPush').disabled = true
+    document.getElementById('catReanalyze').disabled = true
     catApi('/api/analyze/tasks/' + encodeURIComponent(id)).then(function (d) {
+      // 响应回来前已切换到别的事件/任务，丢弃本次渲染
+      if (seq !== catAnalyzeSeq) return
       const t = d.task
       const event = t.request && t.request.event ? t.request.event : null
       catShowView('detail')
@@ -4638,26 +4686,34 @@
           })
         }
       }
+      document.getElementById('catMsg').textContent = '任务状态：' + t.status + (t.error ? ' · ' + String(t.error).slice(0, 120) : '')
       if (t.status === 'done' && t.result) {
+        catBusy = false
         catResult = t.result
         renderCatDetail(t.result)
       } else if (t.status === 'failed') {
+        catBusy = false
         renderCatFailure(t)
-      } else {
+      } else if (t.status === 'cancelled') {
+        catBusy = false
+        catAnalysisHost().innerHTML = '<div class="cat-empty">该任务已被同一消息的新任务取代</div>'
+      } else if (t.status === 'running' || t.status === 'queued') {
         const host = catAnalysisHost()
-        if (t.status === 'running' || t.status === 'queued') {
-          if (!renderCatProgress(t.progress, host)) {
-            host.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>' +
-              (t.status === 'queued' ? '排队中' : '后台分析中') + '…</div>'
-          }
-        } else {
-          host.innerHTML = '<div class="cat-empty">任务状态：' + catEsc(t.status) +
-            (t.error ? ' · ' + catEsc(String(t.error).slice(0, 120)) : '') + '</div>'
+        if (!renderCatProgress(t.progress, host)) {
+          host.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>' +
+            (t.status === 'queued' ? '排队中' : '后台分析中') + '…</div>'
         }
-        document.getElementById('catMsg').textContent = '任务状态：' + t.status + (t.error ? ' · ' + String(t.error).slice(0, 120) : '')
+        // 进行中的任务继续轮询，完成后自动切换成分析结果
+        catStartPoll(id, seq, host)
+      } else {
+        catBusy = false
+        catAnalysisHost().innerHTML = '<div class="cat-empty">任务状态：' + catEsc(t.status) +
+          (t.error ? ' · ' + catEsc(String(t.error).slice(0, 120)) : '') + '</div>'
       }
       catShowElapsed(t)
     }).catch(function (err) {
+      if (seq !== catAnalyzeSeq) return
+      catBusy = false
       document.getElementById('catMsg').textContent = '读取任务失败：' + err.message
     })
   }
@@ -4712,6 +4768,22 @@
         '<div class="cat-thinking-text">' + catEsc(item.text || '') + '</div></div>'
     }).join('')
   }
+  // 流程节点 key → 思考阶段名（用于把思考过程挂到对应节点下）
+  function catStepStage (key) {
+    const k = String(key || '')
+    if (k === 'llmA') return 'main-analysis'
+    if (k === 'resolve' || k === 'targets') return 'stock-disambiguation'
+    if (k === 'route' || k === 'msgtype') return k
+    if (['facts', 'expectation', 'transmission', 'mapping', 'pricing', 'sustainability', 'conclusion'].includes(k)) return 'macro-' + k
+    return ''
+  }
+  // 步骤耗时：不足 60 秒显示秒，超过 60 秒按分钟显示（保留一位小数）
+  function catStepMsText (ms) {
+    const sec = Math.round(Number(ms) / 1000)
+    if (!isFinite(sec) || sec <= 0) return ''
+    if (sec < 60) return sec + 's'
+    return (Math.round(sec / 6) / 10).toFixed(1).replace(/\.0$/, '') + '分'
+  }
   function renderCatProgress (p, detail) {
     if (!p || typeof p !== 'object') return false
     const steps = Array.isArray(p.steps) ? p.steps : []
@@ -4731,35 +4803,57 @@
 
     const stepsKey = JSON.stringify(steps)
     if (root.dataset.stepsKey !== stepsKey) {
+      // 重建节点前记住已展开的思考块，重建后恢复
+      const openStages = new Set()
+      root.querySelectorAll('details.cat-thinking[open]').forEach(function (box) {
+        if (box.dataset.stage) openStages.add(box.dataset.stage)
+      })
       root.dataset.stepsKey = stepsKey
       const clsMap = { running: 'st-running', done: 'st-done', failed: 'st-failed', cancelled: 'st-cancelled' }
       const textMap = { running: '进行中', done: '完成', failed: '失败', cancelled: '已取消' }
       root.querySelector('.cat-steps').innerHTML = steps.map(function (step) {
         const status = step.status || 'wait'
         return '<li class="cat-step ' + (status === 'running' ? 'is-running' : status === 'done' ? 'is-done' : '') + '">' +
-          '<span class="cat-step-label">' + catEsc(step.label || step.key || '') + '</span>' +
-          '<span class="cat-task-status ' + (clsMap[status] || '') + '">' + (textMap[status] || catEsc(status)) + '</span>' +
-          (step.ms ? '<span class="cat-step-ms">' + Math.round(step.ms / 1000) + 's</span>' : '') +
-          '</li>'
+          '<div class="cat-step-row">' +
+            '<span class="cat-step-label">' + catEsc(step.label || step.key || '') + '</span>' +
+            '<span class="cat-task-status ' + (clsMap[status] || '') + '">' + (textMap[status] || catEsc(status)) + '</span>' +
+            (step.ms ? '<span class="cat-step-ms">' + catStepMsText(step.ms) + '</span>' : '') +
+          '</div>' +
+          '<div class="cat-step-reasoning" data-reasoning-stage="' + catEsc(catStepStage(step.key)) + '"></div>' +
+        '</li>'
       }).join('')
+      root._openStages = openStages
     }
 
-    const list = root.querySelector('.cat-reasoning-list')
-    for (const element of Array.from(list.children)) {
-      if (!reasoning.stages.some((stage) => stage.stage === element.dataset.stage)) element.remove()
-    }
+    // 思考过程挂到对应流程节点下；没有对应节点时落到末尾兜底区
+    const fallback = root.querySelector('.cat-reasoning-list')
+    const present = new Set(reasoning.stages.map(function (stage) { return stage.stage }))
+    root.querySelectorAll('details.cat-thinking').forEach(function (box) {
+      if (!present.has(box.dataset.stage)) box.remove()
+    })
+    const targets = Array.from(root.querySelectorAll('.cat-step-reasoning'))
     for (const stage of reasoning.stages) {
-      let box = Array.from(list.children).find((element) => element.dataset.stage === stage.stage)
+      const target = targets.find(function (el) { return el.getAttribute('data-reasoning-stage') === stage.stage })
+      let box = root.querySelector('details.cat-thinking[data-stage="' + stage.stage + '"]')
       if (!box) {
         box = document.createElement('details')
         box.className = 'cat-thinking'
         box.dataset.stage = stage.stage
         box.innerHTML = '<summary></summary><div class="cat-thinking-body"></div>'
-        list.appendChild(box)
       }
-      const summary = stage.stage === 'legacy' ? '思考过程' : '思考过程 · ' + catStageLabel(stage.stage)
-      box.querySelector('summary').textContent = summary + ' · 已记录 ' + stage.chars + ' 字' +
+      if (target) {
+        if (box.parentNode !== target) target.appendChild(box)
+      } else if (box.parentNode !== fallback) {
+        fallback.appendChild(box)
+      }
+      if (root._openStages && root._openStages.has(stage.stage)) box.open = true
+      const summary = target
+        ? '思考过程'
+        : (stage.stage === 'legacy' ? '思考过程' : '思考过程 · ' + catStageLabel(stage.stage))
+      const summaryText = summary + ' · 已记录 ' + stage.chars + ' 字' +
         (reasoning.failedCount ? ' · 已忽略 ' + reasoning.failedCount + ' 次失败尝试' : '')
+      const summaryEl = box.querySelector('summary')
+      if (summaryEl.textContent !== summaryText) summaryEl.textContent = summaryText
       const body = box.querySelector('.cat-thinking-body')
       const bodyKey = JSON.stringify(stage.items)
       if (body.dataset.contentKey !== bodyKey) {
@@ -4767,6 +4861,7 @@
         body.innerHTML = catReasoningHtml(stage)
       }
     }
+    root._openStages = null
     return true
   }
   function catStartPoll (id, seq, detail) {
@@ -4782,15 +4877,18 @@
           catResult = t.result
           catShowView('detail')
           renderCatDetail(t.result)
+          catRefreshTaskList()
         } else if (t.status === 'cancelled') {
           catStopPoll()
           catBusy = false
           detail.innerHTML = '<div class="cat-empty">该任务已被同一消息的新任务取代</div>'
+          catRefreshTaskList()
         } else if (t.status === 'failed') {
           catStopPoll()
           catBusy = false
           renderCatFailure(t)
           document.getElementById('catReanalyze').disabled = !catResult
+          catRefreshTaskList()
         } else {
           if (!renderCatProgress(t.progress, detail)) {
             detail.innerHTML = '<div class="cat-loading"><span class="cat-spinner"></span>' +

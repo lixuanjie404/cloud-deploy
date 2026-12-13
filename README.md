@@ -180,7 +180,7 @@ LLM 超时会把最近 3 次可复现请求保存到任务进度的 `llmFailures
 - 运行自动化测试：`npm test`。
 - 评估固定事件集：准备 `.tmp/analysis-results.json` 后执行 `npm run eval:analysis -- .tmp/analysis-results.json --output .tmp/analysis-quality.json`。输入格式与指标定义见设计文档；首次真实模型数值基线尚待批量测评。
 - Trace 随成功结果保存在 `trace`，异步任务保存在 `progress.trace`，包含阶段、LLM 通道/轮次/Token、工具参数与结果摘要、耗时和错误；不记录密钥、完整提示词或完整工具原文。
-- `search_web` 已支持知乎搜索 API。`SEARCH_PROVIDER=zhihu` 时优先使用 `SEARCH_API_KEY`，未设置则复用 `ZHIHU_ACCESS_SECRET`；密钥缺失或 provider 未实现时不会向模型暴露该工具。
+- `search_web` 已接入知乎开放平台「全网搜索」`global_search` 接口（`Filter` 按 `publish_time` 做时间窗，`SearchDB=all`）。`SEARCH_PROVIDER=zhihu` 时优先使用 `SEARCH_API_KEY`，未设置则复用 `ZHIHU_ACCESS_SECRET`；密钥缺失或 provider 未实现时不会向模型暴露该工具。注意 `global_search` 不支持 `host=="zhihu.com"` 站内定向搜索。
 
 ## API 一览
 

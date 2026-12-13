@@ -2,6 +2,7 @@
  * LLM 推演调用（从 catalyst/llm.mjs 平移 + function calls 扩展）
  *
  * 配置：env.LLM_CHAIN —— 逗号分隔的通道 ID（如 moma,openrouter），顺序即优先级；
+ *       env.LLM_CHAIN_<STAGE> —— 阶段专用链（如 LLM_CHAIN_MSGTYPE=groq），优先于全局链；
  *   每个 ID 的 base/keyEnv/models 全部来自 LLM_<ID>_BASE / _KEY_ENV / _MODELS（无模板默认值），
  *   能力特性见 providers.mjs 的 PROVIDER_TEMPLATES。三项缺一则跳过该通道。
  *
@@ -33,9 +34,10 @@ function resolveMaxTokens(env, stage, explicit) {
   return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : DEFAULT_MAX_TOKENS
 }
 
-/** 限流/预算类错误：不原地重试，直接切下一通道 */
+/** 限流/预算/输出截断类错误：重试不会改变结果，直接切下一通道 */
 const FATAL_LIMIT_CODES = new Set([
   'LLM_RATE_LIMITED', 'LLM_REQUEST_TOO_LARGE', 'LLM_BUDGET', 'LLM_RATE_LIMIT_SKIP', 'LLM_BAD_REQUEST',
+  'LLM_OUTPUT_TRUNCATED',
 ])
 
 /** HTTP 错误码 → 语义码；400 只有提到 tools 才算「不支持工具」，避免 max_completion_tokens 类 400 双倍烧额度 */
@@ -230,15 +232,24 @@ function fromLegacyJson(raw, env) {
   }
 }
 
+/** 阶段专用链的变量名：LLM_CHAIN_<STAGE>（stage 中的非字母数字转为下划线） */
+function stageChainKey(stage) {
+  const key = String(stage || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_')
+  return key ? 'LLM_CHAIN_' + key : ''
+}
+
 /**
  * 解析通道配置：浏览器手动优先级在前，服务端链在后。
- * 服务端链：LLM_CHAIN（逗号分隔 ID）优先；未配置时读 LLM_PROVIDERS（JSON 数组）。
+ * 服务端链：阶段专用链 LLM_CHAIN_<STAGE> 优先（如 LLM_CHAIN_MSGTYPE），
+ * 未配置时用全局 LLM_CHAIN（逗号分隔 ID）；都没有时读 LLM_PROVIDERS（JSON 数组）。
  */
-export function normalizeProviders(env, browserProviders) {
+export function normalizeProviders(env, browserProviders, stage) {
   const merged = normalizeBrowserProviders(browserProviders)
   let serverChain = []
 
-  const ids = parseChain(env.LLM_CHAIN)
+  const stageKey = stageChainKey(stage)
+  const stageIds = stageKey ? parseChain(env[stageKey]) : []
+  const ids = stageIds.length ? stageIds : parseChain(env.LLM_CHAIN)
   if (ids.length) {
     serverChain = ids.map((id) => fromTemplate(id, env)).filter(Boolean)
   } else if (env.LLM_PROVIDERS) {
@@ -248,9 +259,9 @@ export function normalizeProviders(env, browserProviders) {
 }
 
 /** 通道 × 模型 展开为有序通道列表 */
-function pickChannels(env, browserProviders) {
+function pickChannels(env, browserProviders, stage) {
   const channels = []
-  for (const p of normalizeProviders(env, browserProviders)) {
+  for (const p of normalizeProviders(env, browserProviders, stage)) {
     for (const model of p.models) channels.push({ id: p.id || null, base: p.base, key: p.key, model, extraBody: p.extraBody, headers: p.headers, serverTools: p.serverTools, minimalBody: p.minimalBody, noTools: p.noTools })
   }
   return channels
@@ -624,7 +635,7 @@ function withTimeout(promise, ms) {
 
 /** 通用 JSON 对话（无工具）：按 通道 → 模型 顺序降级，输出须通过 isValid 校验 */
 export async function chatJson(messages, env, isValid, onEvent, meta = {}, options = {}) {
-  const channels = pickChannels(env)
+  const channels = pickChannels(env, null, meta.stage)
   if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS）')
   const check = typeof isValid === 'function' ? isValid : () => true
   let lastErr = ''
@@ -689,7 +700,7 @@ function isToolCalledWithNoTools(err) {
 export async function chatWithTools(messages, env, opt = {}) {
   const { tools = null, maxRounds = 2, isValid, onTool, onEvent } = opt
   const check = typeof isValid === 'function' ? isValid : () => true
-  const channels = pickChannels(env, opt.providers)
+  const channels = pickChannels(env, opt.providers, opt.traceMeta && opt.traceMeta.stage)
   if (!channels.length) throw new Error('未配置 LLM 凭证（LLM_PROVIDERS）')
   let lastErr = ''
   let lastErrCode = ''

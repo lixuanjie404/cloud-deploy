@@ -182,6 +182,25 @@ export async function findActiveTaskByEvent(env, eventKey) {
   })
 }
 
+/** 批量查询已有成功分析任务的事件键（缓存写入失败时仍据此识别已分析消息） */
+export async function findDoneTaskEventKeys(env, keys) {
+  const found = new Set()
+  if (!keys || !keys.length) return found
+  try {
+    return await withTaskDb(env, async (conn) => {
+      const [rows] = await conn.query(
+        "SELECT DISTINCT event_key FROM catalyst_analysis_task WHERE status='done' AND result IS NOT NULL AND event_key IN (?)",
+        [keys],
+      )
+      for (const r of rows) found.add(String(r.event_key))
+      return found
+    })
+  } catch (err) {
+    console.warn('[analyze-task] 批量查询分析标记失败: ' + String(err.message || err).slice(0, 200))
+    return found
+  }
+}
+
 /** 缓存表异常时，回退复用该消息最近一次成功任务的结果 */
 export async function findLatestDoneTaskByEvent(env, eventKey) {
   return withTaskDb(env, async (conn) => {
