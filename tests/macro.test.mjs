@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { chatWithTools } from '../workers/analyze/llm.mjs'
 import { runPipeline } from '../workers/analyze/index.mjs'
-import { MESSAGE_TYPES, buildClassifyMessages, classifyMessageType, normalizeMessageType } from '../workers/analyze/msgtype.mjs'
-import { MACRO_STEP_TIMEOUT_MS, MACRO_TYPE, macroScores, renderMacroReport, runMacroPipeline, signalLevel } from '../workers/analyze/macro.mjs'
+import { MESSAGE_TYPES, fallbackMessageType, normalizeMessageType } from '../workers/analyze/msgtype.mjs'
+import { buildTriageMessages, routeAndClassify } from '../workers/analyze/route.mjs'
+import { MACRO_STEP_TIMEOUT_MS, MACRO_TYPE, macroScores, macroToolsMaxRounds, renderMacroReport, runMacroPipeline, signalLevel } from '../workers/analyze/macro.mjs'
 
 const STEP_MARKERS = [
   ['facts', '第一步：说事实'],
@@ -127,22 +128,29 @@ test('消息类型输出归一：精确、包含与未知', () => {
 })
 
 test('分类提示词覆盖全部类别与判定口径', () => {
-  const text = buildClassifyMessages({ title: '央行降准', content: '降准 0.5 个百分点', source: '新华财经' })
+  const text = buildTriageMessages({ title: '央行降准', content: '降准 0.5 个百分点', source: '新华财经' })
     .map((m) => m.content).join('\n')
   for (const type of MESSAGE_TYPES) assert.ok(text.includes(type), type)
   assert.match(text, /券商研报/)
   assert.match(text, /央行降准/)
+  assert.match(text, /message_type/)
 })
 
 test('类型识别失败时回落到「其他」并保持原分析路径', async () => {
-  const result = await classifyMessageType({ title: '某公司调研纪要' }, {})
-  assert.equal(result.type, '其他')
-  assert.equal(result.source, 'fallback')
+  const { route, messageType } = await routeAndClassify({ title: '某公司调研纪要' }, {})
+  assert.equal(messageType.type, '其他')
+  assert.equal(messageType.source, 'fallback')
+  assert.equal(route.source, 'rules-fallback')
+  assert.deepEqual(fallbackMessageType().type, '其他')
 })
 
-test('每轮 LLM 调用超时固定 10 分钟', () => {
+test('每轮 LLM 调用超时固定 10 分钟，工具轮次有上限', () => {
   assert.equal(MACRO_STEP_TIMEOUT_MS, 600000)
   assert.equal(MACRO_TYPE, '宏观策略')
+  assert.equal(macroToolsMaxRounds({}), 4)
+  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '2' }), 2)
+  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '99' }), 8)
+  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '0' }), 4)
 })
 
 test('五维得分确定性汇总为总分与信号级别', () => {
@@ -240,19 +248,65 @@ test('七步按顺序各调一次 LLM，并把上一步结论喂给下一步', a
   }
 })
 
-test('流水线先识别消息类型，宏观策略走七步分支并产出钉钉模板', async () => {
+test('中断重投后从断点续跑：已完成步骤不再调 LLM', async () => {
   const originalFetch = globalThis.fetch
   const sample = sampleMacro()
-  let classifyCalls = 0
+  const order = []
   globalThis.fetch = async (_url, init) => {
     const user = JSON.parse(init.body).messages.find((m) => m.role === 'user').content
-    // 路由固定走 LLM，先把它和消息类型识别区分开
+    const step = STEP_MARKERS.find(([, marker]) => user.includes(marker))
+    assert.ok(step, '未识别的步骤指令')
+    order.push(step[0])
+    return reply(sample[step[0]])
+  }
+  try {
+    const checkpoints = []
+    const out = await runMacroPipeline(
+      { title: '央行降准 0.5 个百分点', content: '释放长期资金约 1 万亿元', source: '新华财经' },
+      unitEnv(),
+      {
+        step: () => {},
+        mark: () => {},
+        check: async () => {},
+        onTool: () => {},
+        onEvent: () => {},
+        logContext: {},
+        deadline: 0,
+        tools: [],
+        // 前三步在上一轮已完成并落库
+        resume: { facts: sample.facts, expectation: sample.expectation, transmission: sample.transmission },
+        onCheckpoint: async (checkpoint) => checkpoints.push(checkpoint),
+      },
+    )
+    assert.deepEqual(order, ['mapping', 'pricing', 'sustainability', 'conclusion'])
+    assert.deepEqual(Object.keys(checkpoints.at(-1).macro), ['facts', 'expectation', 'transmission', 'mapping', 'pricing', 'sustainability', 'conclusion'])
+    assert.equal(out.facts.subType, '货币政策')
+    assert.equal(macroScores(out).total, 81)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('流水线一次调用完成路由与类型识别，宏观策略走七步分支并产出钉钉模板', async () => {
+  const originalFetch = globalThis.fetch
+  const sample = sampleMacro()
+  let triageCalls = 0
+  globalThis.fetch = async (_url, init) => {
+    const user = JSON.parse(init.body).messages.find((m) => m.role === 'user').content
     if (user.includes('规则扫描到的锚点候选') || user.includes('规则扫描未发现锚点候选')) {
-      return reply({ primary_type: 'L2', secondary_types: [], route_note: '测试路由' })
-    }
-    if (user.includes('消息标题：')) {
-      classifyCalls++
-      return reply({ type: '宏观策略', reason: '降准影响利率与流动性', confidence: 0.9 })
+      triageCalls++
+      return reply({
+        primary_type: 'L1_宏观政策',
+        secondary_types: [],
+        policy_anchor: [],
+        theme: '降准',
+        transmission_chain: '政策→流动性→个股',
+        confidence: 0.9,
+        route_note: '测试路由',
+        message_type: '宏观策略',
+        message_type_reason: '降准影响利率与流动性',
+        message_type_confidence: 0.9,
+      })
     }
     const step = STEP_MARKERS.find(([, marker]) => user.includes(marker))
     assert.ok(step, '未识别的步骤指令')
@@ -268,14 +322,15 @@ test('流水线先识别消息类型，宏观策略走七步分支并产出钉�
       (type, payload) => events.push({ type, key: payload && payload.key }),
       { sessionId: 'macro-e2e' },
     )
-    assert.equal(classifyCalls, 1)
+    assert.equal(triageCalls, 1)
     assert.equal(data.type, '宏观策略')
     assert.equal(data.messageType.type, '宏观策略')
     assert.equal(data.macro.scores.total, 81)
     assert.equal(data.card, data.macroCard)
     assert.match(data.card, /^【宏观策略消息分析结果】/)
     assert.deepEqual(data.coreTargets, [])
-    assert.ok(events.some((e) => e.type === 'step' && e.key === 'msgtype'))
+    assert.ok(events.some((e) => e.type === 'step' && e.key === 'route'))
+    assert.ok(!events.some((e) => e.type === 'step' && e.key === 'msgtype'))
     assert.ok(events.some((e) => e.type === 'step' && e.key === 'conclusion'))
   } finally {
     globalThis.fetch = originalFetch

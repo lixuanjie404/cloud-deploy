@@ -10,7 +10,7 @@ import { classifyEvent, buildMessages, withToolGuidance } from '../workers/analy
 import { resetLedger, estimateTokens } from '../workers/analyze/ratelimit.mjs'
 import { resolveCoreTargets } from '../workers/analyze/resolve.mjs'
 import { renderCard } from '../workers/analyze/card.mjs'
-import { reusableSubmission, createAnalysisProgress, applyProgressEvent, finishAnalysisProgress, REASONING_LIMITS, analysisTaskTimeoutMs } from '../workers/analyze/queue.mjs'
+import { reusableSubmission, createAnalysisProgress, applyProgressEvent, finishAnalysisProgress, REASONING_LIMITS, analysisTaskTimeoutMs, taskMaxRetries, retryDelaySeconds, isRetryableTaskError, appendTaskRetry } from '../workers/analyze/queue.mjs'
 import { ensureTimeBudget } from '../workers/analyze/budget.mjs'
 
 const fixture = JSON.parse(await readFile(new URL('./fixtures/analysis-baseline.json', import.meta.url), 'utf8'))
@@ -196,10 +196,10 @@ test('知乎直答不再注册为 LLM 通道', () => {
   assert.deepEqual(providers.map((provider) => provider.base), ['https://unit.test/v1'])
 })
 
-test('阶段专用链优先于全局链：msgtype 走 Groq，主链路仍用全局链', () => {
+test('阶段专用链优先于全局链：路由与类型识别可单独指定通道', () => {
   const env = {
     LLM_CHAIN: 'openrouter',
-    LLM_CHAIN_MSGTYPE: 'groq',
+    LLM_CHAIN_ROUTE: 'groq',
     LLM_GROQ_BASE: 'https://groq.unit.test/v1',
     LLM_GROQ_KEY_ENV: 'TEST_KEY',
     LLM_GROQ_MODELS: 'openai/gpt-oss-120b',
@@ -208,7 +208,7 @@ test('阶段专用链优先于全局链：msgtype 走 Groq，主链路仍用全�
     LLM_OPENROUTER_MODELS: 'openrouter/free',
     TEST_KEY: 'test-key',
   }
-  assert.deepEqual(normalizeProviders(env, null, 'msgtype').map((p) => p.base), ['https://groq.unit.test/v1'])
+  assert.deepEqual(normalizeProviders(env, null, 'route').map((p) => p.base), ['https://groq.unit.test/v1'])
   assert.deepEqual(normalizeProviders(env, null, 'main-analysis').map((p) => p.base), ['https://openrouter.unit.test/v1'])
   assert.deepEqual(normalizeProviders(env).map((p) => p.base), ['https://openrouter.unit.test/v1'])
 })
@@ -996,4 +996,133 @@ test('Groq gpt-oss 无工具收尾轮强行调工具被 400 时，放开工具�
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+function twoChannelEnv(extra = {}) {
+  return groqTestEnv({
+    LLM_CHAIN: 'groq,openrouter',
+    LLM_OPENROUTER_BASE: 'https://unit.test/v1',
+    LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+    LLM_OPENROUTER_MODELS: 'test-model',
+    ...extra,
+  })
+}
+
+test('上游 524 归为 LLM_UPSTREAM，不在同一通道原地重试', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const urls = []
+  globalThis.fetch = async (url) => {
+    urls.push(String(url))
+    if (String(url).includes('api.groq.com')) return new Response('A timeout occurred', { status: 524 })
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    })
+  }
+  try {
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], twoChannelEnv(), { isValid: boardsOk })
+    assert.deepEqual(out.parsed, { boards: [] })
+    assert.equal(urls.filter((u) => u.includes('api.groq.com')).length, 1)
+    assert.equal(urls.length, 2)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('全部通道 524 时抛出 LLM_UPSTREAM，供任务级重投', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return new Response('A timeout occurred', { status: 524 })
+  }
+  try {
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], twoChannelEnv(), { isValid: boardsOk }),
+      { code: 'LLM_UPSTREAM' },
+    )
+    assert.equal(calls, 2)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('连接被断归为 LLM_NETWORK，不在同一通道原地重试', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const urls = []
+  globalThis.fetch = async (url) => {
+    urls.push(String(url))
+    if (String(url).includes('api.groq.com')) throw new TypeError('Network connection lost.')
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    })
+  }
+  try {
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], twoChannelEnv(), { isValid: boardsOk })
+    assert.deepEqual(out.parsed, { boards: [] })
+    assert.equal(urls.filter((u) => u.includes('api.groq.com')).length, 1)
+    assert.equal(urls.length, 2)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('鉴权失败归为 LLM_AUTH，不重试也不切回同一通道', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return new Response('{"error":{"message":"Invalid API Key"}}', { status: 401 })
+  }
+  try {
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], groqTestEnv(), { isValid: boardsOk }),
+      { code: 'LLM_AUTH' },
+    )
+    assert.equal(calls, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('任务级重投策略：上限、指数退避与可重试错误判定', () => {
+  assert.equal(taskMaxRetries({}), 3)
+  assert.equal(taskMaxRetries({ TASK_MAX_RETRIES: '0' }), 0)
+  assert.equal(taskMaxRetries({ TASK_MAX_RETRIES: '99' }), 10)
+  assert.equal(taskMaxRetries({ TASK_MAX_RETRIES: 'abc' }), 3)
+  assert.equal(retryDelaySeconds(1), 60)
+  assert.equal(retryDelaySeconds(2), 120)
+  assert.equal(retryDelaySeconds(3), 240)
+  assert.equal(retryDelaySeconds(10), 900)
+  for (const code of ['LLM_UPSTREAM', 'LLM_NETWORK', 'LLM_TIMEOUT', 'LLM_RATE_LIMITED', 'LLM_RATE_LIMIT_SKIP']) {
+    assert.equal(isRetryableTaskError({ code }), true, code)
+  }
+  for (const code of ['LLM_OUTPUT_TRUNCATED', 'LLM_BAD_REQUEST', 'LLM_BUDGET', 'TASK_CANCELLED', '']) {
+    assert.equal(isRetryableTaskError({ code }), false, code)
+  }
+  assert.equal(isRetryableTaskError(null), false)
+})
+
+test('每次重投都在任务 progress 里追加一条记录，到上限即停', () => {
+  const progress = createAnalysisProgress()
+  assert.deepEqual(progress.retries, [])
+  applyProgressEvent(progress, 'llm_failure_request', {
+    stage: 'main-analysis', model: 'test-model', endpoint: 'https://unit.test/v1', code: 'LLM_UPSTREAM', error: 'HTTP 524',
+  })
+  const first = appendTaskRetry(progress, { code: 'LLM_UPSTREAM' }, '全部通道失败', 2)
+  assert.equal(first.attempt, 1)
+  assert.equal(first.delaySeconds, 60)
+  assert.equal(first.errorCode, 'LLM_UPSTREAM')
+  assert.equal(first.detail.last.model, 'test-model')
+  assert.equal(first.detail.llmFailures, 1)
+  const second = appendTaskRetry(progress, { code: 'LLM_NETWORK' }, '连接被断', 2)
+  assert.equal(second.attempt, 2)
+  assert.equal(second.delaySeconds, 120)
+  assert.equal(appendTaskRetry(progress, { code: 'LLM_UPSTREAM' }, '再来一次', 2), null)
+  assert.equal(progress.retries.length, 2)
 })

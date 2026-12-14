@@ -17,8 +17,7 @@ import { eventKey, readAnalysisCache, writeAnalysisCache } from './cache.mjs'
 import { findActiveTaskByEvent } from './taskstore.mjs'
 import { resolveMentionedStocks, resolveCoreTargets } from './resolve.mjs'
 import { TOOLS, prefetchSentiment, activeTools } from './tools.mjs'
-import { classifyMessageType } from './msgtype.mjs'
-import { routeMessageWithLlm } from './route.mjs'
+import { routeAndClassify } from './route.mjs'
 import { MACRO_TYPE, MACRO_STEP_TIMEOUT_MS, macroScores, renderMacroReport, runMacroPipeline } from './macro.mjs'
 import { pullOne } from '../cron.js'
 import { createAnalysisTrace } from './trace.mjs'
@@ -79,10 +78,11 @@ export function cachePayload(data) {
 /**
  * 多阶分析流水线。同步接口与异步队列共用；onCheck 为可选的取消检查回调（异步），
  * 在阶段边界调用，抛出即中止。LLM 请求本身不可中断，故不逐 token 检查。
+ * options.resume 为上次中断时落库的断点，options.onCheckpoint 把新断点交回调用方落库。
  */
 export async function runPipeline(event, env, providers, onCheck, onEvent, options = {}) {
   const t0 = Date.now()
-  const { signal, deadline } = options
+  const { signal, deadline, resume, onCheckpoint } = options
   const key = eventKey(event)
   const trace = createAnalysisTrace(key)
   // LLM 请求/响应落库时带上任务与事件标识
@@ -145,30 +145,25 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   const toolNames = tools.map((t) => t.function.name)
   const legendArr = () => Array.from(sourceLegend.entries()).map(([ref, label]) => ({ ref, label }))
 
-  // 0. 消息路由：先锚点、后主题、再落点；policy_anchor 非空时主类型锁定 L1，主题与标的只作次类型
-  step('route', '消息路由')
-  // 路由固定走 LLM 分析，不再提供规则模式开关
-  const route = await routeMessageWithLlm(event, env, { onEvent: observe, logContext, signal, deadline, timeoutMs: MACRO_STEP_TIMEOUT_MS })
-  console.log('[route] ' + route.primary_type + ' | 次类型=' + (route.secondary_types.join(',') || '无') + ' | ' + route.route_note)
-  mark('消息路由', 'route')
-  await check()
-
-  // 0.1 消息类型识别：宏观策略走七步分支，其余类型保持六段式推演路径
-  step('msgtype', '识别消息类型')
-  const messageType = await classifyMessageType(event, env, {
+  // 0. 消息路由 + 类型识别（一次 LLM 调用）：先锚点、后主题、再落点；
+  // policy_anchor 非空时主类型锁定 L1，主题与标的只作次类型。宏观策略据此走七步分支。
+  step('route', '消息路由与类型识别')
+  const { route, messageType } = await routeAndClassify(event, env, {
     onEvent: observe,
-    providers,
     logContext,
     signal,
     deadline,
     timeoutMs: MACRO_STEP_TIMEOUT_MS,
   })
-  mark('识别消息类型：' + messageType.type, 'msgtype')
+  console.log('[route] ' + route.primary_type + ' | 次类型=' + (route.secondary_types.join(',') || '无') + ' | ' + route.route_note)
+  mark('消息路由：' + route.primary_type + ' · 类型：' + messageType.type, 'route')
   await check()
 
   if (messageType.type === MACRO_TYPE) {
     const macro = await runMacroPipeline(event, env, {
       step, mark, check, onTool, onEvent: observe, providers, logContext, signal, deadline, tools,
+      resume: resume && resume.macro,
+      onCheckpoint,
     })
     const analysisTrace = trace.finish('done')
     console.log('[analysis_trace]', JSON.stringify(analysisTrace))

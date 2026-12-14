@@ -4721,7 +4721,7 @@
     return {
       'main-analysis': '多阶推演（轮 A）',
       'stock-disambiguation': '还原提及标的',
-      'msgtype': '识别消息类型',
+      'route': '消息路由与类型识别',
       'macro-facts': '宏观 · 说事实',
       'macro-expectation': '宏观 · 说预期差',
       'macro-transmission': '宏观 · 说传导链',
@@ -4773,16 +4773,20 @@
     const k = String(key || '')
     if (k === 'llmA') return 'main-analysis'
     if (k === 'resolve' || k === 'targets') return 'stock-disambiguation'
-    if (k === 'route' || k === 'msgtype') return k
+    if (k === 'route') return k
     if (['facts', 'expectation', 'transmission', 'mapping', 'pricing', 'sustainability', 'conclusion'].includes(k)) return 'macro-' + k
     return ''
   }
-  // 步骤耗时：不足 60 秒显示秒，超过 60 秒按分钟显示（保留一位小数）
+  // 步骤耗时：不足 60 秒显示秒，满 60 秒显示「N分N秒」，满 60 分钟显示「N时N分N秒」
   function catStepMsText (ms) {
     const sec = Math.round(Number(ms) / 1000)
     if (!isFinite(sec) || sec <= 0) return ''
     if (sec < 60) return sec + 's'
-    return (Math.round(sec / 6) / 10).toFixed(1).replace(/\.0$/, '') + '分'
+    const h = Math.floor(sec / 3600)
+    const m = Math.floor((sec % 3600) / 60)
+    const s = sec % 60
+    if (h > 0) return h + '时' + m + '分' + s + '秒'
+    return m + '分' + s + '秒'
   }
   function renderCatProgress (p, detail) {
     if (!p || typeof p !== 'object') return false

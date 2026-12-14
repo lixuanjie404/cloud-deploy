@@ -129,27 +129,56 @@ npm run dev
 
 **模型优先级链**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`（当前 `openrouter,groq,moma`；本地 `.dev.vars` 覆盖为 `moma,openrouter,groq`，见「配置」节的本地覆盖模式），密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底。
 
-### 消息类型识别与宏观策略分支（2026-12-11）
+### 消息路由与类型识别：一次 LLM triage（2026-12-14）
 
-分析第一步先识别消息类型（`workers/analyze/msgtype.mjs`，LLM 分类，八类：宏观策略 / 复盘 / 主题观点 / 资讯汇总 / 政策 / 文件图片分享 / 其他[券商研报、快报、公司调研、交流纪要]）。识别失败按「其他」处理，不阻断分析；其余七类保持上面的六段式路径不变。
+`runPipeline` 第 0 步 `step('route')` 用 `route.mjs` 的 `routeAndClassify` **一次 LLM 调用同时产出路由与消息类型**（原先 route、msgtype 各调一次，冗余已合并），结果随响应 `data.route` / `data.messageType` 返回。
 
-识别为**宏观策略**时走 `workers/analyze/macro.mjs` 的七步分支：说事实（必须联网交叉验证并记录网页链接）→ 预期差 → 传导链 → 资产映射 → 定价与拥挤 → 可持续性 → 结论与动作。每步是一次独立的 `chatWithTools` 调用（带工具、不设工具轮次上限，只靠任务 deadline 收尾），**每轮 LLM 调用固定 10 分钟超时**（`MACRO_STEP_TIMEOUT_MS`，经 `chatOnce` 的 `options.timeoutMs` 覆盖全局 `LLM_TIMEOUT`），任务总超时保持 `ANALYSIS_TASK_TIMEOUT=0` 关闭以允许多轮。后一步会带上前面步骤的结论 JSON。
-
-- **总分由代码确定性汇总**（预期差 30 / 传导 20 / 映射 20 / 定价 15 / 可持续 15），各维按上限截断，模型自报的总分不采信；级别：80+ 强信号、65-79 中等、50-64 弱、<50 噪声。
-- **钉钉模板**由 `renderMacroReport` 按用户给定的九段结构纯代码渲染（`macroCard` 同时写入 `card`，`/api/push` 直接复用），不依赖模型排版。模板原文含「股市 / A股 / 债市」等字样，属用户指定的推送文案，仅出现在分析面板与钉钉推送里，不进首屏。
-- 前端 `renderMacroDetail` 直接展示模板全文；响应里 `macro` 字段承载结构化结果，`coreTargets/boards/candidates` 为空数组。
-
-### 消息路由：先锚点、后主题、再落点（2026-12-11）
-
-`workers/analyze/route.mjs` 是多标签路由器，已接入 `runPipeline` 的第 0 步（`step('route')`，先于消息类型识别），结果随响应 `data.route` 返回。路由固定由 LLM 分析（`routeMessageWithLlm`），输出仍要过 `enforceRoute` 的层级硬规则。
-
-- 顺序固定：Step1 政策锚点（会议 / 规划 / 专有提法 / 量级信号 / 部委主体五类结构，命中 ≥ `MIN_ANCHOR_CLASSES`=2 才算存在锚点）→ Step2 行业主题写入 `theme` → Step3 公司与评级/盈利预测共现写入 `recommendation` → Step4 `transmission_chain` → Step5 按层级定 `primary_type` 并输出多标签。
+- 消息类型八类（`msgtype.mjs` 只留定义与归一化，不再单独发请求）：宏观策略 / 复盘 / 主题观点 / 资讯汇总 / 政策 / 文件图片分享 / 其他[券商研报、快报、公司调研、交流纪要]。LLM 失败或输出非法时类型回落「其他」、路由回落规则路径（`source: 'rules-fallback'`），不阻断分析；其余七类走六段式路径。
+- 路由顺序固定：Step1 政策锚点（会议 / 规划 / 专有提法 / 量级信号 / 部委主体五类结构，命中 ≥ `MIN_ANCHOR_CLASSES`=2 才算存在锚点）→ Step2 行业主题写入 `theme` → Step3 公司与评级/盈利预测共现写入 `recommendation` → Step4 `transmission_chain` → Step5 按层级定 `primary_type` 并输出多标签。
 - 层级优先级 L1 政策 > L2 行业 > L3 公司 > L4 观点；标签白名单 `ROUTE_LABELS`（`L1_产业政策` / `L1_宏观政策` / `L2_行业主题` / `L3_公司动态` / `L4_研报推荐` / `L4_主题观点`），非法标签直接丢弃、不会成为主类型。
 - 硬规则在 `enforceRoute` 里执行，LLM 与规则两条路径都要过：`policy_anchor` 非空 → 主类型必须为 L1，模型给的主题/观点主类型降为 `secondary_types`；模型漏报锚点时由规则扫描兜底（必检字段）；主类型被改写扣 0.2 置信度，模型主类型是非法标签时置信度封顶 0.5。
 - `policy_weight` 由命中的锚点类权重确定性汇总（会议 .3 / 规划 .25 / 提法 .2 / 量级 .15 / 部委 .15，上限 1）；`route_note` 始终输出主类型判定依据。
 - 置信度 < `REVIEW_THRESHOLD`=0.7 → `needs_review=true`、`persistable=false`；写缓存时经 `cachePayload` 只留 `pending_review` 标记、`review_reason`、`policy_anchor` 与 `route_note`，**判定结果（primary_type / secondary_types）不落库**。响应里仍返回完整 `route`。没有独立复核队列表，人工复核靠该标记。
 - 外部主题词表只能补 `theme`（`routeMessage(input, { themeLexicon })`），词表再大也不改变层级——判定靠顺序与层级，不靠堆关键词。
-- 回归：`npm run route:regression`（规则路径 5 条断言；`--live` 走真实 LLM；`--sample-db 20` 从 `dingtalk_message` 抽含锚点历史消息统计保留率；`--sample file.json` 用本地样本）。远程库单行回传约 150ms，抽样窗口固定 300 行。
+- 回归：`npm run route:regression`（规则路径 5 条断言；`--live` 走真实 LLM 并同时打印消息类型；`--sample-db 20` 从 `dingtalk_message` 抽含锚点历史消息统计保留率；`--sample file.json` 用本地样本）。远程库单行回传约 150ms，抽样窗口固定 300 行。
+
+### 宏观策略分支（2026-12-11）
+
+识别为**宏观策略**时走 `workers/analyze/macro.mjs` 的七步分支：说事实（必须联网交叉验证并记录网页链接）→ 预期差 → 传导链 → 资产映射 → 定价与拥挤 → 可持续性 → 结论与动作。每步是一次独立的 `chatWithTools` 调用（带工具，轮次上限 `MACRO_TOOLS_MAX_ROUNDS` 默认 4、限制 1–8），**每轮 LLM 调用固定 10 分钟超时**（`MACRO_STEP_TIMEOUT_MS`，经 `chatOnce` 的 `options.timeoutMs` 覆盖全局 `LLM_TIMEOUT`），任务总超时保持 `ANALYSIS_TASK_TIMEOUT=0` 关闭以允许多轮。后一步会带上前面步骤的结论 JSON。
+
+- **断点续跑**：每完成一步经 `ctx.onCheckpoint` 把已完成步骤写入 `progress.checkpoint`；任务被掐断后重投时 `runPipeline` 传 `resume`，已完成步骤直接复用、不再调 LLM。
+- **总分由代码确定性汇总**（预期差 30 / 传导 20 / 映射 20 / 定价 15 / 可持续 15），各维按上限截断，模型自报的总分不采信；级别：80+ 强信号、65-79 中等、50-64 弱、<50 噪声。
+- **钉钉模板**由 `renderMacroReport` 按用户给定的九段结构纯代码渲染（`macroCard` 同时写入 `card`，`/api/push` 直接复用），不依赖模型排版。模板原文含「股市 / A股 / 债市」等字样，属用户指定的推送文案，仅出现在分析面板与钉钉推送里，不进首屏。
+- 前端 `renderMacroDetail` 直接展示模板全文；响应里 `macro` 字段承载结构化结果，`coreTargets/boards/candidates` 为空数组。
+
+### 长任务不被误杀：心跳 + 重投重抢（2026-12-14）
+
+- **心跳**：`queue.mjs` 每 `HEARTBEAT_MS`=30s 调 `taskstore.touchTask` 只刷 `updated_at`。`sweepStale` 判死只看 `updated_at`，没有心跳时长 LLM 调用（宏观单步可达 10 分钟）会被「30 分钟未更新」误杀。
+- **重投重抢**：Queue consumer 单次调用有 15 分钟墙钟上限，被平台掐断后消息会重投；此时任务已是 `running`，`runTask` 用 `reclaimRunningTask` 重新抢占（投递即说明上一次调用已结束），并用 `Object.assign(progress, task.progress)` 保留已有步骤与 checkpoint。
+- **进度写入不丢事件**：写库期间新事件进 `pendingPersist`，写完补一次节流写入。
+
+### LLM 错误分类与任务重投（2026-12-14）
+
+**语义码**（`llm.mjs` 的 `httpErrorCode` + `chatOnce` 的 catch 兜底）：
+
+| 情况 | 码 | 同通道原地重试 |
+|------|----|------|
+| 429 / 413 / 400 / 422 | `LLM_RATE_LIMITED` / `LLM_REQUEST_TOO_LARGE` / `LLM_TOOLS_UNSUPPORTED` / `LLM_BAD_REQUEST` | 否，直接切下一通道 |
+| 401 / 403 | `LLM_AUTH` | 否 |
+| 5xx（含 Cloudflare 524）与 408 | `LLM_UPSTREAM` | 否（524 约 100s 才返回，重发只是白等） |
+| 连接被断、响应体解析失败 | `LLM_NETWORK` | 否 |
+| 请求超时 | `LLM_TIMEOUT` | 否 |
+| finish=length / 非法 JSON | `LLM_OUTPUT_TRUNCATED` | 否 |
+
+归入 `SWITCH_CHANNEL_CODES` 的错误一律切下一通道；任务级可重试集合是 `RETRYABLE_TASK_CODES`（`LLM_UPSTREAM` / `LLM_NETWORK` / `LLM_TIMEOUT` / `LLM_RATE_LIMITED` / `LLM_RATE_LIMIT_SKIP`），预算超限、请求非法、输出截断重试无意义不重投。
+
+**任务重投**（`queue.mjs`）：全通道失败且错误码可重试时**不落 failed**，而是
+
+1. 往任务行的 `progress.retries` 追加一条记录（`appendTaskRetry`：`attempt / at / errorCode / error / detail / delaySeconds / nextRunAt`）——**每次重投一条**，随 `setTaskStatus` 一起落 `catalyst_analysis_task`，不另建表；`detail` 只留最后一次失败的 stage/model/endpoint/code 摘要，完整报文仍在 `catalyst_llm_log`；
+2. 任务置回 `queued`（保留 progress、checkpoint 与重投记录）并 `queue.send(id, { delaySeconds })` 延迟重投，宏观步骤从断点续跑；
+3. 次数上限 `TASK_MAX_RETRIES`（默认 3，0 关闭），退避 60s / 120s / 240s… 上限 15 分钟；已重投次数取 `progress.retries.length`，到上限即不再重投。
+
+取消（`TASK_CANCELLED`）、任务级超时、输出截断等仍直接落 `failed`。没有 Queue 绑定（本地 `waitUntil` 路径）无法延迟重投，按失败落库。
 
 ### 今日进度 · 量能图
 

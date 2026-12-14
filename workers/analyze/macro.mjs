@@ -2,7 +2,7 @@
  * 宏观策略分支：七步分析 + 钉钉模板
  *
  * 消息类型识别为「宏观策略」时走这里，其余类型保持 index.mjs 的六段式催化推演路径。
- * 七步各是一次独立的 LLM 调用（都带工具、允许多轮），单次调用超时固定 10 分钟；
+ * 七步各是一次独立的 LLM 调用（都带工具、每步最多 macroToolsMaxRounds 轮），单次调用超时固定 10 分钟；
  * 总分与信号级别由代码按各步得分确定性汇总，不采信模型自报的总分。
  */
 import { chatWithTools } from './llm.mjs'
@@ -236,26 +236,39 @@ async function runStep(def, ctx) {
   return { result: stripPrivate(parsed), model, toolRounds }
 }
 
+/** 每步工具轮次上限（1–8）：不设上限时单步可能无限循环工具调用，任务永远收不了尾 */
+export function macroToolsMaxRounds(env) {
+  return Math.min(8, Math.max(1, Number(env && env.MACRO_TOOLS_MAX_ROUNDS) || 4))
+}
+
 /**
  * 七步推演。每步一次 LLM 调用（可多轮工具），逐步把上一步结论喂给下一步。
+ * 每完成一步就把结果交回 ctx.onCheckpoint 落库；ctx.resume 带上已完成步骤时跳过它们，
+ * 消费者被掐断后重投可从断点续跑，不必整条重跑。
  * @returns {Promise<object>} { facts, expectation, transmission, mapping, pricing, sustainability, conclusion, model }
  */
 export async function runMacroPipeline(event, env, ctx) {
   const { step, mark, check } = ctx
-  // 不设工具轮次上限：每步可多轮工具，只靠任务 deadline 收尾
-  const maxRounds = Infinity
-  const prior = {}
-  const out = {}
+  const maxRounds = macroToolsMaxRounds(env)
+  const out = { ...(ctx.resume && typeof ctx.resume === 'object' ? ctx.resume : {}) }
+  const prior = { ...out }
   let model = ''
   for (const def of STEPS) {
     step(def.key, def.label)
     await check()
+    if (out[def.key] && typeof out[def.key] === 'object') {
+      mark(def.label + '（续跑复用）', def.key, false)
+      continue
+    }
     if (def.key === 'conclusion') prior.scores = macroScores(out)
     const { result, model: used } = await runStep(def, { ...ctx, event, env, prior, maxRounds, timeoutMs: MACRO_STEP_TIMEOUT_MS })
     out[def.key] = result
     prior[def.key] = result
     if (used) model = used
     mark(def.label, def.key)
+    if (typeof ctx.onCheckpoint === 'function') {
+      try { await ctx.onCheckpoint({ macro: { ...out } }) } catch { /* 断点落库失败不影响本轮分析 */ }
+    }
   }
   return { ...out, model }
 }

@@ -2,7 +2,7 @@
  * LLM 推演调用（从 catalyst/llm.mjs 平移 + function calls 扩展）
  *
  * 配置：env.LLM_CHAIN —— 逗号分隔的通道 ID（如 moma,openrouter），顺序即优先级；
- *       env.LLM_CHAIN_<STAGE> —— 阶段专用链（如 LLM_CHAIN_MSGTYPE=groq），优先于全局链；
+ *       env.LLM_CHAIN_<STAGE> —— 阶段专用链（如 LLM_CHAIN_ROUTE=groq），优先于全局链；
  *   每个 ID 的 base/keyEnv/models 全部来自 LLM_<ID>_BASE / _KEY_ENV / _MODELS（无模板默认值），
  *   能力特性见 providers.mjs 的 PROVIDER_TEMPLATES。三项缺一则跳过该通道。
  *
@@ -21,7 +21,6 @@ import { insertLlmLog, updateLlmLog } from './llmlog.mjs'
 const STAGE_MAX_TOKENS = {
   'main-analysis': 20000,       // 六段式框架 + 核心标的 + 情绪，思考与正文共用额度，留足余量
   'stock-disambiguation': 2048, // 仅输出 picks 选择题，小额度即可
-  'msgtype': 1024,              // 消息类型识别：只输出一个类别
 }
 const DEFAULT_MAX_TOKENS = 4096
 
@@ -40,6 +39,22 @@ const FATAL_LIMIT_CODES = new Set([
   'LLM_OUTPUT_TRUNCATED',
 ])
 
+/**
+ * 同通道原地重试无意义的错误：超时、上游 5xx（含 Cloudflare 524）、传输层断连、鉴权失败。
+ * 这些错误重发同一份长请求只会再白等一次（524 通常 ~100s 才返回），直接切下一通道。
+ */
+const SWITCH_CHANNEL_CODES = new Set([
+  ...FATAL_LIMIT_CODES, 'LLM_TIMEOUT', 'LLM_UPSTREAM', 'LLM_NETWORK', 'LLM_AUTH',
+])
+
+/**
+ * 任务级可重试的失败原因：换时间再跑有机会成功（上游恢复 / 限流窗口过去）。
+ * 预算超限、请求非法、输出截断属于「重试也不会变好」，不重投。
+ */
+export const RETRYABLE_TASK_CODES = new Set([
+  'LLM_UPSTREAM', 'LLM_NETWORK', 'LLM_TIMEOUT', 'LLM_RATE_LIMITED', 'LLM_RATE_LIMIT_SKIP',
+])
+
 /** HTTP 错误码 → 语义码；400 只有提到 tools 才算「不支持工具」，避免 max_completion_tokens 类 400 双倍烧额度 */
 function httpErrorCode(status, bodyText) {
   if (status === 429) return 'LLM_RATE_LIMITED'
@@ -47,6 +62,9 @@ function httpErrorCode(status, bodyText) {
   if (status === 400 || status === 422) {
     return /\btools?\b|function|tool_choice/i.test(String(bodyText || '')) ? 'LLM_TOOLS_UNSUPPORTED' : 'LLM_BAD_REQUEST'
   }
+  if (status === 401 || status === 403) return 'LLM_AUTH'
+  // 524/504/502/503/500：网关等上游超时或上游故障；408 是请求超时
+  if (status >= 500 || status === 408) return 'LLM_UPSTREAM'
   return ''
 }
 
@@ -240,7 +258,7 @@ function stageChainKey(stage) {
 
 /**
  * 解析通道配置：浏览器手动优先级在前，服务端链在后。
- * 服务端链：阶段专用链 LLM_CHAIN_<STAGE> 优先（如 LLM_CHAIN_MSGTYPE），
+ * 服务端链：阶段专用链 LLM_CHAIN_<STAGE> 优先（如 LLM_CHAIN_ROUTE），
  * 未配置时用全局 LLM_CHAIN（逗号分隔 ID）；都没有时读 LLM_PROVIDERS（JSON 数组）。
  */
 export function normalizeProviders(env, browserProviders, stage) {
@@ -579,6 +597,9 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
       failure.code = 'LLM_TIMEOUT'
     } else if (options.signal && options.signal.aborted) {
       failure = options.signal.reason || taskDeadlineError()
+    } else if (!failure.code) {
+      // 无语义码：有状态码的是未映射的上游状态，没有状态码的是连接被断、响应体解析失败等传输层错误
+      failure.code = failure.status ? 'LLM_UPSTREAM' : 'LLM_NETWORK'
     }
     const failureText = String(failure.message || failure).slice(0, 500)
     report('error', { httpStatus: failure.status, error: failureText })
@@ -656,8 +677,8 @@ export async function chatJson(messages, env, isValid, onEvent, meta = {}, optio
         if (err.code === 'TASK_DEADLINE') throw err
         lastErr = `${ch.base} ${ch.model}: ${String(err.message || err).slice(0, 500)}`
         lastErrCode = String(err.code || '')
-        // 限流/预算类错误原地重试只会白烧额度，直接切下一通道
-        if (lastErrCode === 'LLM_TIMEOUT' || FATAL_LIMIT_CODES.has(lastErrCode)) break
+        // 限流/预算/上游 5xx/断连类错误原地重试只会白等，直接切下一通道
+        if (SWITCH_CHANNEL_CODES.has(lastErrCode)) break
         if (attempt === 0) await sleep(1200)
       }
     }
@@ -799,8 +820,8 @@ export async function chatWithTools(messages, env, opt = {}) {
         if (err.code === 'TASK_DEADLINE') throw err
         lastErr = `${ch.base} ${ch.model}: ${String(err.message || err).slice(0, 500)}`
         lastErrCode = String(err.code || '')
-        // 限流/预算类错误原地重试只会白烧额度，直接切下一通道
-        if (lastErrCode === 'LLM_TIMEOUT' || FATAL_LIMIT_CODES.has(lastErrCode)) break
+        // 限流/预算/上游 5xx/断连类错误原地重试只会白等，直接切下一通道
+        if (SWITCH_CHANNEL_CODES.has(lastErrCode)) break
         if (attempt === 0) await sleep(1200)
       }
     }

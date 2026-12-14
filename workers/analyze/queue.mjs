@@ -14,7 +14,8 @@
 import { eventKey, readAnalysisCache } from './cache.mjs'
 import { runPipeline } from './index.mjs'
 import { insertLlmLog } from './llmlog.mjs'
-import { insertTask, cancelByEvent, claimTask, setTaskStatus, setTaskProgress, getTask, listTasks, deleteTask, findActiveTaskByEvent, findLatestDoneTaskByEvent } from './taskstore.mjs'
+import { RETRYABLE_TASK_CODES } from './llm.mjs'
+import { insertTask, cancelByEvent, claimTask, reclaimRunningTask, setTaskStatus, setTaskProgress, touchTask, getTask, listTasks, deleteTask, findActiveTaskByEvent, findLatestDoneTaskByEvent } from './taskstore.mjs'
 import { analysisTaskTimeoutMs } from './budget.mjs'
 
 function json(body, status = 200) {
@@ -30,11 +31,13 @@ function json(body, status = 200) {
 
 export { analysisTaskTimeoutMs } from './budget.mjs'
 const PROGRESS_PERSIST_MS = 1500
+/** 心跳间隔：长 LLM 调用期间没有进度事件，靠它刷新 updated_at，避免任务被「30 分钟未更新」判死 */
+export const HEARTBEAT_MS = 30000
 // 非流式下每轮思考是整块返回，单段上限放宽到 8000 字，避免长思考被截得只剩尾巴
 export const REASONING_LIMITS = { segmentChars: 8000, totalChars: 24000, segments: 12 }
 
 export function createAnalysisProgress() {
-  return { steps: [], thinking: '', reasoningSegments: [], tools: [], llmFailures: [], updatedAt: Date.now() }
+  return { steps: [], thinking: '', reasoningSegments: [], tools: [], llmFailures: [], retries: [], updatedAt: Date.now() }
 }
 
 function reasoningMeta(payload) {
@@ -144,6 +147,87 @@ export function reusableSubmission(refresh, cache, activeTask, doneTask) {
   return null
 }
 
+/** 任务级重投上限（0 关闭）：默认 3 次，防止毒丸任务无限烧额度 */
+export function taskMaxRetries(env) {
+  const raw = Number(env && env.TASK_MAX_RETRIES)
+  if (!Number.isFinite(raw)) return 3
+  return Math.min(10, Math.max(0, Math.floor(raw)))
+}
+
+/** 指数退避：60s、120s、240s… 上限 15 分钟 */
+export function retryDelaySeconds(attempt) {
+  const n = Math.max(1, Math.floor(Number(attempt) || 1))
+  return Math.min(900, 60 * 2 ** (n - 1))
+}
+
+/** 只有上游 5xx / 断连 / 超时 / 限流类失败值得换时间重跑，其余（取消、输出截断、请求非法）直接落失败 */
+export function isRetryableTaskError(err) {
+  return !!err && RETRYABLE_TASK_CODES.has(String(err.code || ''))
+}
+
+/** 重投记录里的失败摘要：只留线索，不重复存请求报文（完整报文在 catalyst_llm_log） */
+function retryDetail(progress) {
+  const failures = Array.isArray(progress && progress.llmFailures) ? progress.llmFailures : []
+  const last = failures.length ? failures[failures.length - 1] : null
+  return {
+    llmFailures: failures.length,
+    hasCheckpoint: !!(progress && progress.checkpoint),
+    last: last ? {
+      stage: String(last.stage || ''),
+      model: String(last.model || ''),
+      endpoint: String(last.endpoint || ''),
+      code: String(last.code || ''),
+      error: String(last.error || '').slice(0, 300),
+    } : null,
+  }
+}
+
+/**
+ * 追加一条重投记录到 progress.retries（随任务行一起落库，不另建表）；已达上限返回 null。
+ * @returns {object|null} 新记录 { attempt, at, errorCode, error, detail, delaySeconds, nextRunAt }
+ */
+export function appendTaskRetry(progress, err, errorMessage, max) {
+  const retries = Array.isArray(progress && progress.retries) ? progress.retries : []
+  if (retries.length >= max) return null
+  const attempt = retries.length + 1
+  const delaySeconds = retryDelaySeconds(attempt)
+  const now = Date.now()
+  const record = {
+    attempt,
+    at: now,
+    errorCode: String((err && err.code) || ''),
+    error: String(errorMessage || '').slice(0, 500),
+    detail: retryDetail(progress),
+    delaySeconds,
+    nextRunAt: now + delaySeconds * 1000,
+  }
+  progress.retries = retries.concat(record)
+  return record
+}
+
+/**
+ * 可重试失败放回队列：把这次重投追加到任务行的 progress.retries（每次重投一条，随 setTaskStatus 落库），
+ * 再把任务置回 queued 并延迟重投。没有 Queue 绑定（本地 waitUntil 路径）无法延迟重投，
+ * 直接返回 false 由调用方按失败落库。
+ * @returns {Promise<boolean>} 是否已成功重投
+ */
+async function requeueForRetry(env, id, err, errorMessage, progress) {
+  if (!env.catalyst_analysis_queue) return false
+  try {
+    const max = taskMaxRetries(env)
+    if (max <= 0) return false
+    const record = appendTaskRetry(progress, err, errorMessage, max)
+    if (!record) return false
+    await setTaskStatus(env, id, 'queued', { error: errorMessage, progress })
+    await env.catalyst_analysis_queue.send(id, { delaySeconds: record.delaySeconds })
+    console.log('[task] 重投 ' + id + ' 第 ' + record.attempt + '/' + max + ' 次，延迟 ' + record.delaySeconds + 's：' + errorMessage.slice(0, 120))
+    return true
+  } catch (e) {
+    console.warn('[task] 重投失败，按失败落库 ' + id + ': ' + String((e && e.message) || e).slice(0, 160))
+    return false
+  }
+}
+
 /** 执行单个任务：抢占 → 流水线（阶段边界检查取消）→ 写结果/失败 */
 export async function runTask(id, env) {
   let task
@@ -156,10 +240,14 @@ export async function runTask(id, env) {
     console.warn(wrapped.message)
     throw wrapped
   }
-  if (!task || task.status !== 'queued') return
+  if (!task || (task.status !== 'queued' && task.status !== 'running')) return
 
   try {
-    const claimed = await claimTask(env, id)
+    // queued 正常抢占；running 是消息重投（消费者被掐断），重新抢占后从断点续跑，
+    // 否则任务会一直挂在 running 直到被 sweepStale 判死。
+    const claimed = task.status === 'queued'
+      ? await claimTask(env, id)
+      : await reclaimRunningTask(env, id)
     if (!claimed) return
   } catch (err) {
     // 同上：抢占阶段的 DB 异常必须冒泡触发重试；若只是状态已被抢占/取消（claimed=false），仍按幂等跳过。
@@ -197,15 +285,22 @@ export async function runTask(id, env) {
 
   // 进度快照：步骤 / 分组思考 / 工具调用；写库节流避免逐 token 写
   const progress = createAnalysisProgress()
+  // 重投续跑：保留上一轮的步骤、思考与断点，避免第一次写库就把它们冲掉
+  if (task.progress && typeof task.progress === 'object') Object.assign(progress, task.progress)
   let flushTimer = null
   let writing = false
+  let pendingPersist = false
   const persist = async () => {
-    if (writing) return
+    if (writing) { pendingPersist = true; return }
     writing = true
     progress.updatedAt = Date.now()
     try { await setTaskProgress(env, id, progress) }
     catch (err) { console.warn('[task] 进度写入失败:', String(err.message || err).slice(0, 120)) }
-    finally { writing = false }
+    finally {
+      writing = false
+      // 写入期间到达的事件不能丢：补一次节流写入
+      if (pendingPersist) { pendingPersist = false; schedulePersist() }
+    }
   }
   const schedulePersist = () => {
     if (flushTimer) return
@@ -216,6 +311,18 @@ export async function runTask(id, env) {
     if (type === 'step' || type === 'trace' || type === 'llm_failure_request') persist()
     else schedulePersist()
   }
+  // 断点：宏观七步可能超过 Queue 消费者 15 分钟墙钟上限被掐断，重投后从已完成的步骤续跑
+  const onCheckpoint = async (checkpoint) => {
+    progress.checkpoint = checkpoint
+    await persist()
+  }
+
+  // 心跳：单次 LLM 调用最长 10 分钟且期间没有进度事件，不刷新 updated_at 会被 sweepStale 判死
+  let heartbeatTimer = setInterval(() => {
+    touchTask(env, id).catch((err) => {
+      console.warn('[task] 心跳写入失败 ' + id + ': ' + String(err.message || err).slice(0, 120))
+    })
+  }, HEARTBEAT_MS)
 
   try {
     if (!(task.request && task.request.refresh)) {
@@ -228,7 +335,14 @@ export async function runTask(id, env) {
         return
       }
     }
-    pipelinePromise = runPipeline(task.request.event, env, null, checkCancelled, onEvent, { signal: controller.signal, deadline, taskId: id, sessionId: id })
+    pipelinePromise = runPipeline(task.request.event, env, null, checkCancelled, onEvent, {
+      signal: controller.signal,
+      deadline,
+      taskId: id,
+      sessionId: id,
+      resume: task.progress && task.progress.checkpoint ? task.progress.checkpoint : null,
+      onCheckpoint,
+    })
     const result = await Promise.race([
       pipelinePromise,
       timeout,
@@ -253,10 +367,16 @@ export async function runTask(id, env) {
     }
     finishAnalysisProgress(progress, finalStatus)
     const errorMessage = String((err && err.message) || err).slice(0, 500)
-    try {
-      await setTaskStatus(env, id, finalStatus, { error: errorMessage, progress })
-    } catch (e) {
-      console.warn('[task] 写失败状态出错 ' + id + ': ' + String(e.message || e).slice(0, 160))
+    // 上游 5xx / 断连 / 超时 / 限流导致的失败不落 failed：写重投记录后放回队列延迟重跑（宏观步骤从断点续跑）
+    const requeued = finalStatus === 'failed' && isRetryableTaskError(err)
+      ? await requeueForRetry(env, id, err, errorMessage, progress)
+      : false
+    if (!requeued) {
+      try {
+        await setTaskStatus(env, id, finalStatus, { error: errorMessage, progress })
+      } catch (e) {
+        console.warn('[task] 写失败状态出错 ' + id + ': ' + String(e.message || e).slice(0, 160))
+      }
     }
     // 任务级失败（超时 / 取消检查中断 / 非 LLM 阶段异常）也要在「模型请求记录」中可见。
     // 这些失败不经过 chatOnce，原本不会写 catalyst_llm_log，补一条 error 记录带齐原因与模型线索。
@@ -282,10 +402,11 @@ export async function runTask(id, env) {
     } catch (e) {
       console.warn('[task] 写失败模型请求记录出错 ' + id + ': ' + String(e.message || e).slice(0, 160))
     }
-    console.log('[task] ' + finalStatus, id, errorMessage.slice(0, 160))
+    console.log('[task] ' + (requeued ? 'requeued' : finalStatus), id, errorMessage.slice(0, 160))
   } finally {
     if (timer) clearTimeout(timer)
     if (flushTimer) clearTimeout(flushTimer)
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null }
   }
 }
 

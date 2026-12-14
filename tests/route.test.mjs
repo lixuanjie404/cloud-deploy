@@ -4,15 +4,16 @@ import {
   MIN_ANCHOR_CLASSES,
   REVIEW_THRESHOLD,
   ROUTE_LABELS,
-  buildRouteMessages,
+  buildTriageMessages,
   buildTransmissionChain,
   enforceRoute,
+  routeAndClassify,
   routeMessage,
-  routeMessageWithLlm,
   scanPolicyAnchors,
   scanRecommendation,
   scanTheme,
 } from '../workers/analyze/route.mjs'
+import { MESSAGE_TYPES } from '../workers/analyze/msgtype.mjs'
 import { REGRESSION_CASE, checkCase } from './fixtures/route-cases.mjs'
 import { cachePayload, runPipeline } from '../workers/analyze/index.mjs'
 
@@ -142,13 +143,19 @@ test('LLM 路径：prompt 先判 L1 政策锚点，模型输出仍受层级硬�
       transmission_chain: '政策→电网投资→特高压/配网→个股',
       confidence: 0.95,
       route_note: '关键词命中电网',
+      message_type: '政策',
+      message_type_reason: '部委规划',
+      message_type_confidence: 0.8,
     })
   }
   try {
-    const result = await routeMessageWithLlm(REGRESSION_CASE, unitEnv(), {})
+    const { route: result, messageType } = await routeAndClassify(REGRESSION_CASE, unitEnv(), {})
     assert.equal(result.source, 'llm')
     assert.match(prompt, /先判断是否存在L1政策锚点（会议\/规划\/专有提法\/量级信号），存在则主类型为政策，主题和标的只能作为次类型和传导链。/)
     assert.match(prompt, /规则扫描到的锚点候选/)
+    // 同一次调用同时给出消息类型，不再单独发一次请求
+    assert.equal(messageType.type, '政策')
+    assert.equal(messageType.source, 'llm')
     // 模型漏报 policy_anchor 时由规则扫描兜底，主类型被改写
     assert.equal(result.primary_type, 'L1_产业政策')
     for (const anchor of ['中央经济工作会议', '六张网', '十五五', '4万亿']) assert.ok(result.policy_anchor.includes(anchor), anchor)
@@ -164,24 +171,27 @@ test('LLM 失败时回落规则路径，不抛错', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => { throw new Error('network down') }
   try {
-    const result = await routeMessageWithLlm(REGRESSION_CASE, unitEnv(), {})
+    const { route: result, messageType } = await routeAndClassify(REGRESSION_CASE, unitEnv(), {})
     assert.equal(result.source, 'rules-fallback')
     assert.equal(result.primary_type, 'L1_产业政策')
+    assert.equal(messageType.type, '其他')
+    assert.equal(messageType.source, 'fallback')
   } finally {
     globalThis.fetch = originalFetch
   }
 })
 
-test('路由提示词覆盖必检字段与层级优先级', () => {
-  const text = buildRouteMessages(REGRESSION_CASE, scanPolicyAnchors(REGRESSION_CASE)).map((m) => m.content).join('\n')
-  for (const field of ['policy_anchor', 'theme', 'recommendation', 'transmission_chain', 'policy_weight', 'route_note', 'primary_type', 'secondary_types']) {
+test('路由提示词覆盖必检字段与层级优先级，并带上八类消息类型', () => {
+  const text = buildTriageMessages(REGRESSION_CASE, scanPolicyAnchors(REGRESSION_CASE)).map((m) => m.content).join('\n')
+  for (const field of ['policy_anchor', 'theme', 'recommendation', 'transmission_chain', 'policy_weight', 'route_note', 'primary_type', 'secondary_types', 'message_type']) {
     assert.ok(text.includes(field), field)
   }
+  for (const type of MESSAGE_TYPES) assert.ok(text.includes(type), type)
   assert.match(text, /L1 政策 > L2 行业 > L3 公司 > L4 观点/)
   assert.match(text, /policy_anchor 是必检字段/)
 })
 
-test('流水线第 0 步跑路由：响应带 route，日志里有 route_note', async () => {
+test('流水线第 0 步一次调用同时产出路由与消息类型', async () => {
   const originalFetch = globalThis.fetch
   const originalLog = console.log
   const logs = []
@@ -195,9 +205,24 @@ test('流水线第 0 步跑路由：响应带 route，日志里有 route_note', 
     '第六步：说可持续性': { dataVerification: '社融', score: 9 },
     '第七步：说结论和动作': { action: '观察', stopLoss: '跌破前低', spoken: '结论', confidence: 0.6 },
   }
+  let triageCalls = 0
   globalThis.fetch = async (_url, init) => {
     const user = JSON.parse(init.body).messages.find((m) => m.role === 'user').content
-    if (user.includes('消息标题：')) return reply({ type: '宏观策略', reason: '政策', confidence: 0.9 })
+    if (user.includes('规则扫描到的锚点候选') || user.includes('规则扫描未发现锚点候选')) {
+      triageCalls++
+      return reply({
+        primary_type: 'L1_产业政策',
+        secondary_types: [],
+        policy_anchor: [],
+        theme: '电网',
+        transmission_chain: '政策→电网投资→特高压/配网→个股',
+        confidence: 0.9,
+        route_note: '命中政策锚点',
+        message_type: '宏观策略',
+        message_type_reason: '政策',
+        message_type_confidence: 0.9,
+      })
+    }
     const marker = Object.keys(macroReplies).find((k) => user.includes(k))
     assert.ok(marker, '未识别的步骤指令')
     return reply(macroReplies[marker])
@@ -212,7 +237,11 @@ test('流水线第 0 步跑路由：响应带 route，日志里有 route_note', 
       (type, payload) => events.push({ type, key: payload && payload.key }),
       { sessionId: 'route-e2e' },
     )
+    // 路由与类型识别合并成一次调用，不再各发一次
+    assert.equal(triageCalls, 1)
     assert.ok(events.some((e) => e.type === 'step' && e.key === 'route'))
+    assert.ok(!events.some((e) => e.type === 'step' && e.key === 'msgtype'))
+    assert.equal(data.messageType.type, '宏观策略')
     assert.equal(data.route.primary_type, 'L1_产业政策')
     assert.ok(data.route.secondary_types.includes('L2_行业主题'))
     assert.ok(data.route.secondary_types.includes('L4_研报推荐'))

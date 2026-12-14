@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { loadConfig } from './config-files.mjs'
 import { dbConfig } from './config.mjs'
-import { routeMessage, routeMessageWithLlm, scanPolicyAnchors } from '../workers/analyze/route.mjs'
+import { routeMessage, routeAndClassify, scanPolicyAnchors } from '../workers/analyze/route.mjs'
 import { REGRESSION_CASE, anchorRetention, checkCase } from '../tests/fixtures/route-cases.mjs'
 
 function argValue(args, flag) {
@@ -46,8 +46,10 @@ record('规则路径', rules, checkCase(rules))
 
 if (live) {
   const env = loadConfig()
-  const llm = await routeMessageWithLlm(REGRESSION_CASE, env, {})
+  const { route: llm, messageType } = await routeAndClassify(REGRESSION_CASE, env, {})
   record('LLM 路径', llm, checkCase(llm))
+  report.cases[report.cases.length - 1].message_type = messageType
+  if (!asJson) console.log(`  消息类型：${messageType.type}（${messageType.source}）`)
 }
 
 let messages = null

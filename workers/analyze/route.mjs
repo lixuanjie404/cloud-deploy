@@ -1,13 +1,15 @@
 /**
- * 消息路由：先锚点、后主题、再落点
+ * 消息路由 + 消息类型识别（AI 分析的第一步，一次 LLM 调用）
  *
  * 顺序固定：Step1 政策锚点 → Step2 行业主题 → Step3 公司/评级共现 → Step4 传导链 → Step5 按层级定主类型。
  * 层级优先级 L1 政策 > L2 行业 > L3 公司 > L4 观点；硬规则：policy_anchor 非空时主类型只能是 L1，
  * 主题与标的只能作为次类型与传导链。锚点按「结构类」扫描（会议 / 规划 / 专有提法 / 量级信号 / 部委主体），
  * 命中 ≥ MIN_ANCHOR_CLASSES 类才算存在锚点——判定靠顺序与层级，不靠堆关键词。
+ * 同一轮输出还带 message_type（八类，见 msgtype.mjs），宏观策略据此走七步分支。
  * 置信度低于 REVIEW_THRESHOLD 的结果只进人工复核队列，调用方不得直接入库。
  */
 import { chatJson } from './llm.mjs'
+import { MESSAGE_TYPES, MESSAGE_TYPE_GUIDE, fallbackMessageType, normalizeMessageType } from './msgtype.mjs'
 
 export const ROUTE_TYPES = {
   L1: ['L1_产业政策', 'L1_宏观政策'],
@@ -304,13 +306,21 @@ export function routeMessage(input, opt = {}) {
   return enforceRoute({ confidence }, { anchorScan, theme, recommendation: rec }, input)
 }
 
-export const ROUTE_SYSTEM = `你是消息路由分类器，服务对象是 A 股投研消息流。
+const ROUTE_RULES = `你是消息路由分类器，服务对象是 A 股投研消息流。
 先判断是否存在L1政策锚点（会议/规划/专有提法/量级信号），存在则主类型为政策，主题和标的只能作为次类型和传导链。
 判定顺序固定：Step1 政策锚点 → Step2 行业主题 → Step3 公司与评级共现 → Step4 传导链 → Step5 按层级定主类型。
 层级优先级：L1 政策 > L2 行业 > L3 公司 > L4 观点；主类型取出现的最高层级，其余层级必须写进 secondary_types。
 政策锚点按结构识别：会议（中央/国务院/部委工作会议等）、规划（五年规划/行动方案等）、专有提法（带引号的提法）、量级信号（金额/幅度/增速）、部委主体；命中 ≥2 类才算存在锚点。
 policy_anchor 是必检字段：只要消息里出现上述锚点原文，必须原样保留在 policy_anchor 里，不得省略、不得改写。
-transmission_chain 用「→」连接，起点是政策或消息，终点是个股。
+transmission_chain 用「→」连接，起点是政策或消息，终点是个股。`
+
+/**
+ * 路由 + 消息类型合并提示词：同一条消息、同一轮推理同时给出层级路由与八类消息类型，
+ * 不再为类型识别单独发一次请求。
+ */
+export const TRIAGE_SYSTEM = `${ROUTE_RULES}
+同时判断消息类型 message_type：
+${MESSAGE_TYPE_GUIDE}
 严格输出一个 JSON 对象，不要解释性文字、不要 markdown 代码块：
 {
   "policy_anchor": ["锚点原文"],
@@ -321,10 +331,13 @@ transmission_chain 用「→」连接，起点是政策或消息，终点是个�
   "secondary_types": ["次类型"],
   "policy_weight": 0.0到1.0,
   "route_note": "主类型判定依据，不超过80字",
-  "confidence": 0.0到1.0
+  "confidence": 0.0到1.0,
+  "message_type": "${MESSAGE_TYPES.join('|')}",
+  "message_type_reason": "类型判定依据，不超过40字",
+  "message_type_confidence": 0.0到1.0
 }`
 
-export function buildRouteMessages(event, anchorScan = null) {
+export function buildTriageMessages(event, anchorScan = null) {
   const title = String((event && event.title) || '').trim()
   const content = String((event && event.content) || '').trim()
   const candidates = anchorScan && anchorScan.anchorCandidates && anchorScan.anchorCandidates.length
@@ -337,23 +350,26 @@ export function buildRouteMessages(event, anchorScan = null) {
     candidates,
   ].filter(Boolean).join('\n')
   return [
-    { role: 'system', content: ROUTE_SYSTEM },
+    { role: 'system', content: TRIAGE_SYSTEM },
     { role: 'user', content: user },
   ]
 }
 
 /**
- * LLM 路径：模型输出后一律过 enforceRoute，锚点由规则扫描兜底，层级硬规则不被模型覆盖。
- * @returns {Promise<object>} 路由结果；模型失败时回落到规则路径
+ * LLM 路径：一次调用同时产出路由与消息类型。模型输出后一律过 enforceRoute，
+ * 锚点由规则扫描兜底，层级硬规则不被模型覆盖。
+ * @returns {Promise<{route: object, messageType: object}>} 模型失败时路由回落规则路径、类型回落「其他」
  */
-export async function routeMessageWithLlm(event, env, opt = {}) {
+export async function routeAndClassify(event, env, opt = {}) {
   const input = toText(event)
-  const anchorScan = scanPolicyAnchors(input)
-  const theme = scanTheme(input, opt.themeLexicon)
-  const rec = scanRecommendation(input)
+  const scans = {
+    anchorScan: scanPolicyAnchors(input),
+    theme: scanTheme(input, opt.themeLexicon),
+    recommendation: scanRecommendation(input),
+  }
   try {
     const { parsed, model } = await chatJson(
-      buildRouteMessages(event, anchorScan),
+      buildTriageMessages(event, scans.anchorScan),
       env,
       (p) => !!p && typeof p.primary_type === 'string' && p.primary_type.trim().length > 0,
       opt.onEvent,
@@ -366,10 +382,23 @@ export async function routeMessageWithLlm(event, env, opt = {}) {
         maxTokens: Number(env.ROUTE_MAX_TOKENS) || 2048,
       },
     )
-    return { ...enforceRoute(parsed, { anchorScan, theme, recommendation: rec }, input), source: 'llm', model }
+    return {
+      route: { ...enforceRoute(parsed, scans, input), source: 'llm', model },
+      messageType: {
+        ...normalizeMessageType({
+          type: parsed.message_type,
+          reason: parsed.message_type_reason,
+          confidence: parsed.message_type_confidence,
+        }),
+        source: 'llm',
+      },
+    }
   } catch (err) {
     if (err && (err.code === 'TASK_DEADLINE' || err.code === 'TASK_CANCELLED' || err.code === 'TASK_TIMEOUT')) throw err
     console.warn('[route] LLM 路由失败，回落规则路径：' + String((err && err.message) || err).slice(0, 200))
-    return { ...routeMessage(input, opt), source: 'rules-fallback' }
+    return {
+      route: { ...routeMessage(input, opt), source: 'rules-fallback' },
+      messageType: fallbackMessageType(),
+    }
   }
 }

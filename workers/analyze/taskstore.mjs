@@ -70,7 +70,10 @@ function parseJson(text, fallback) {
   try { return JSON.parse(text) } catch { return fallback }
 }
 
-/** 清理只在列表接口做；阈值 = max(30 分钟, 任务超时 + 10 分钟)，60s 节流 */
+/**
+ * 清理只在列表接口做；阈值 = max(30 分钟, 任务超时 + 10 分钟)，60s 节流。
+ * 运行中的任务由 queue.mjs 每 30s 写心跳，正常分析不会被误判；只有心跳停了才判死。
+ */
 const STALE_MINUTES = 30
 
 function staleMinutes(env) {
@@ -152,6 +155,35 @@ export async function setTaskProgress(env, id, progress) {
       [JSON.stringify(progress), bjNow(), id],
     )
     return true
+  })
+}
+
+/**
+ * 心跳：只刷新 updated_at。长 LLM 调用期间没有进度事件，靠它证明任务还活着，
+ * 否则会被 sweepStale 按「超过 30 分钟未更新」判死，正在跑的分析被中途掐断。
+ */
+export async function touchTask(env, id) {
+  return withTaskDb(env, async (conn) => {
+    const [r] = await conn.query(
+      "UPDATE catalyst_analysis_task SET updated_at=? WHERE id=? AND status='running'",
+      [bjNow(), id],
+    )
+    return (r.affectedRows || 0) > 0
+  })
+}
+
+/**
+ * 重新抢占 running 任务：消费者被运行时掐断（如超过 Queue 单次调用 15 分钟墙钟上限）后消息重投，
+ * 投递即说明上一次调用已结束，不重新抢占的话任务会一直挂在 running 直到被 sweepStale 判死。
+ */
+export async function reclaimRunningTask(env, id) {
+  return withTaskDb(env, async (conn) => {
+    const now = bjNow()
+    const [r] = await conn.query(
+      "UPDATE catalyst_analysis_task SET started_at=?, updated_at=? WHERE id=? AND status='running'",
+      [now, now, id],
+    )
+    return (r.affectedRows || 0) > 0
   })
 }
 
