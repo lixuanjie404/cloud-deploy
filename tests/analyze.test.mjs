@@ -998,6 +998,84 @@ test('Groq gpt-oss 无工具收尾轮强行调工具被 400 时，放开工具�
   }
 })
 
+test('收尾轮（无工具）仍调工具时，追加纠正提示强制输出最终 JSON', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+  const toolMsg = (n) => ({
+    role: 'assistant', content: '',
+    tool_calls: [{ id: 'call_' + n, type: 'function', function: { name: 'search_web', arguments: '{"query":"test"}' } }],
+  })
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length <= 2) {
+      return Response.json({ model: 'test-model', choices: [{ finish_reason: 'tool_calls', message: toolMsg(requests.length) }] })
+    }
+    return Response.json({ model: 'test-model', choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }] })
+  }
+  try {
+    const env = groqTestEnv({
+      LLM_CHAIN: 'openrouter',
+      LLM_OPENROUTER_BASE: 'https://unit.test/v1',
+      LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+      LLM_OPENROUTER_MODELS: 'test-model',
+      SEARCH_PROVIDER: 'none',
+    })
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, { tools, maxRounds: 1, isValid: boardsOk })
+    // round0 带工具调用 → 执行 → round1 收尾轮（无工具）仍返回 tool_calls → 纠正重试 → 合法 JSON
+    assert.equal(requests.length, 3)
+    assert.ok(Array.isArray(requests[0].tools))
+    assert.equal(requests[1].tools, undefined)
+    assert.equal(requests[2].tools, undefined)
+    assert.match(requests[1].messages.at(-1).content, /工具调用轮次已用尽/)
+    assert.match(requests[2].messages.at(-1).content, /不能再调用任何工具/)
+    assert.deepEqual(out.parsed, { boards: [] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('收尾轮纠正后仍调工具时直接失败，不从第 0 轮重跑整段工具循环', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    return Response.json({
+      model: 'test-model',
+      choices: [{
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant', content: '',
+          tool_calls: [{ id: 'call_' + requests.length, type: 'function', function: { name: 'search_web', arguments: '{"query":"test"}' } }],
+        },
+      }],
+    })
+  }
+  try {
+    const env = groqTestEnv({
+      LLM_CHAIN: 'openrouter',
+      LLM_OPENROUTER_BASE: 'https://unit.test/v1',
+      LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+      LLM_OPENROUTER_MODELS: 'test-model',
+      SEARCH_PROVIDER: 'none',
+    })
+    await assert.rejects(
+      () => chatWithTools([{ role: 'user', content: 'test' }], env, { tools, maxRounds: 1, isValid: boardsOk }),
+      (err) => err.code === 'LLM_FINAL_OUTPUT' && /所有通道均失败/.test(err.message),
+    )
+    // 仅 round0(工具) + round1(收尾) + round2(纠正)，不再 attempt 从头重跑
+    assert.equal(requests.length, 3)
+    assert.ok(Array.isArray(requests[0].tools))
+    assert.equal(requests[1].tools, undefined)
+    assert.equal(requests[2].tools, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 function twoChannelEnv(extra = {}) {
   return groqTestEnv({
     LLM_CHAIN: 'groq,openrouter',

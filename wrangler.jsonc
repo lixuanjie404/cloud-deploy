@@ -36,7 +36,7 @@
 		"LLM_TIMEOUT": "600000",
 		// 仅未知阶段的兜底额度；主分析固定 20000、标的消歧固定 2048（见 workers/analyze/llm.mjs）
 		"LLM_MAX_TOKENS": "8192",
-		"TOOLS_MAX_ROUNDS": "2",
+		"TOOLS_MAX_ROUNDS": "8",
 		// 消息路由 + 类型识别（workers/analyze/route.mjs）：一次 LLM 调用同时产出层级路由与八类消息类型，
 		// 路由输出仍要过 enforceRoute 的层级硬规则；宏观策略据此走七步分支。
 		// 路由输出预算：思考 token 与 JSON 正文共用，推理型通道（如 glm-5.3）需留足，否则 finish=length
@@ -89,7 +89,7 @@
 	 *   DINGTALK_WEBHOOK —— 钉钉群机器人 Webhook（access_token 地址）
 	 *   DINGTALK_SECRET  —— 钉钉加签密钥（SEC 开头；用关键词模式则设 DINGTALK_KEYWORD）
 	 *   ZHIHU_ACCESS_SECRET —— 知乎 Access Secret（可选；联网搜索用）
-	 * 部署命令：wrangler secret put GROQ_API_KEY（其余同理）。详见 README。
+	 * 部署命令：wrangler secret put xxx_API_KEY（其余同理）。详见 README。
 	 */
 	/**
 	 * MySQL（Hyperdrive 绑定）
