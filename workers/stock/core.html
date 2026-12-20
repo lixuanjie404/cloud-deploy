@@ -57,6 +57,7 @@
   <div id="wrap">
     <div id="meta">
       <span>日期 <b id="asOf">--</b></span>
+      <span id="dateNote" style="display:none"></span>
       <span>扫描 <b id="scan">--</b></span>
       <span>热榜更新 <b id="hotTime">--</b></span>
       <span>候选 <b id="cnt">--</b></span>
@@ -231,6 +232,17 @@
       return rows.some(function (r) { return (r.themes || []).indexOf(t) >= 0 })
     })
     document.getElementById('asOf').textContent = data.asOf || data.date || '--'
+    // 请求的日历日与实际交易日不一致，说明今天不是交易日、已回落到最近交易日，明示避免误读
+    var dateNote = document.getElementById('dateNote')
+    if (data.requested && data.requested !== data.date) {
+      dateNote.style.display = ''
+      dateNote.textContent = data.tradingToday
+        ? '（按今日计算）'
+        : '（今日非交易日，展示最近交易日）'
+    } else {
+      dateNote.style.display = 'none'
+      dateNote.textContent = ''
+    }
     var s = data.scanned || {}
     document.getElementById('scan').textContent = '涨停' + (s.zt || 0) + '/炸板' + (s.zb || 0) + '/热门' + (s.hot || 0) + '/强势' + (s.strong || 0)
     document.getElementById('hotTime').textContent = data.hotAsOf ? String(data.hotAsOf).slice(5, 16) : (s.hotFallback ? '现拉' : '--')
@@ -287,7 +299,7 @@
     s.onload = start
     s.onerror = function () {
       var t = document.createElement('script')
-      t.src = 'https://duanxianxia.cn/static/js/echarts.min.js'
+      t.src = 'https://api.duanxianxia.com/static/js/echarts.min.js'
       t.onload = start
       t.onerror = function () { start() }
       document.head.appendChild(t)

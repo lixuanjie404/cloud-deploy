@@ -97,7 +97,8 @@ export async function handlePush(request, env) {
     || renderCard({ event, result, candidates: result.candidates || [], date: today })
   const text = cardToMarkdown(card)
 
-  const res = await sendDingTalk(env, { title: result.type === '宏观策略' ? '宏观策略消息分析' : '催化推演', text })
+  const titleMap = { '政策': '政策消息分析', '产业进度': '产业进度消息分析', '个股推荐': '个股推荐分析', '券商报告及复盘': '券商报告分析', '消息早报': '消息早报分析' }
+  const res = await sendDingTalk(env, { title: titleMap[result.type] || '催化推演', text })
   if (!res.ok) return json({ ok: false, error: res.error }, 502)
   return json({ ok: true, errcode: 0 })
 }

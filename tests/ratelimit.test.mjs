@@ -25,8 +25,10 @@ test('parseDelay 支持 s/ms/m/h 与纯数字（秒）', () => {
 test('分钟窗口 429 走短冷却，冷却期内不允许请求', () => {
   resetLedger()
   const key = 'https://api.groq.com/openai/v1|minute'
-  const now = Date.now()
   observeRateLimit(key, 429, {}, 'Rate limit reached on tokens per minute (TPM). Please try again in 1.5s.')
+  // now 必须取在观测之后：冷却截止时刻从观测时刻起算，先取 now 会让 waitMs 多出观测耗时，
+  // 上限断言在机器繁忙、观测耗时不为 0 时被顶穿（本用例偶发失败的成因）
+  const now = Date.now()
   const blocked = planRequest(key, 100, LIMITS, now)
   assert.equal(blocked.allowed, false)
   assert.equal(blocked.reason, 'cooldown')
@@ -65,9 +67,11 @@ test('已知余量不足时等待到 resetAt，而不是立即发请求', () => 
 test('无响应头时用本地 60s 窗口兜底', () => {
   resetLedger()
   const key = 'local|model'
-  const now = Date.now()
   const limits = { tpm: 1000 }
   observeResponse(key, { headers: {} }, { prompt_tokens: 900, completion_tokens: 0 })
+  // now 必须取在观测之后：60s 本地窗口的截止时刻从观测时刻起算，先取 now 会让 waitMs 超出 60000，
+  // 上限断言在机器繁忙、观测耗时不为 0 时被顶穿（本用例偶发失败的成因）
+  const now = Date.now()
   const blocked = planRequest(key, 200, limits, now)
   assert.equal(blocked.allowed, false)
   assert.equal(blocked.reason, 'local-window')

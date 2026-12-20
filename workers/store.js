@@ -61,9 +61,24 @@ export async function upsertDailyBars(env, code, adjust, bars) {
   }
 }
 
+/**
+ * 把交易日归一成 'YYYY-MM-DD'（按北京时间的日历日）。
+ *
+ * mysql2 默认把 DATE/DATETIME 列解析成 JS Date（本机时区），直接 String() 会得到
+ * 'Fri Dec 18 2026 00:00:00 GMT+0800' 这类整串，slice 出的是 "Fri Dec 18" 而非日期；
+ * 而 toISOString() 走 UTC，会把北京时间当日的行错一天回退（本机库内 trade_date 存的是
+ * 当日 00:00 北京时间 = 前一日 16:00 UTC）。故统一按 UTC+8 取日历日，字符串入参则原样取前 10 位。
+ */
+function toBarDate(v) {
+  if (v == null) return ''
+  if (typeof v === 'string') return v.slice(0, 10)
+  if (v instanceof Date) return new Date(v.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10)
+  return String(v).slice(0, 10)
+}
+
 function rowToBar(r) {
   return {
-    date: String(r.trade_date).slice(0, 10),
+    date: toBarDate(r.trade_date),
     open: Number(r.open),
     close: Number(r.close),
     high: Number(r.high),

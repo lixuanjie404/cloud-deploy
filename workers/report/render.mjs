@@ -103,7 +103,7 @@ export function renderMarketSnapshot(report) {
     return `${s.dragon || '—'} ${s.name}（${pct(s.zf)}${ban}）`
   })
   if (stocks.length) lines.push(`首位板块标的强度（${snap.topPlateName || '爆发板块首位'}，龙头优先）：` + stocks.join(' · '))
-  return '**今日市场 · 数据快照**（数据源 duanxianxia.cn，与「今日市场」页同口径）\n' + lines.join('\n')
+  return '**今日市场 · 数据快照**（数据源 duanxianxia.com，与「今日市场」页同口径）\n' + lines.join('\n')
 }
 
 function renderIndexes(report) {

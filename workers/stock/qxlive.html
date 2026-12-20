@@ -6,13 +6,13 @@
   <meta charset="UTF-8">
 
   <title>板块强度</title>
-  <link rel="stylesheet" type="text/css" href="https://duanxianxia.cn/static/css/weui.css">
-  <script src="https://duanxianxia.cn/static/js/jquery.min.js"></script>
-  <link rel="stylesheet" href="https://duanxianxia.cn/static/css/bootstrap.min.css">
-  <link rel="stylesheet" href="https://duanxianxia.cn/static/css/common.css">
-  <script src="https://duanxianxia.cn/static/js/echarts.min.js"></script>
-  <script src="https://duanxianxia.cn/static/js/jquery.tablesort.min.js"></script>
-  <script src="https://duanxianxia.cn/static/js/clipboard.min.js"></script>
+  <link rel="stylesheet" type="text/css" href="https://api.duanxianxia.com/static/css/weui.css">
+  <script src="https://api.duanxianxia.com/static/js/jquery.min.js"></script>
+  <link rel="stylesheet" href="https://api.duanxianxia.com/static/css/bootstrap.min.css">
+  <link rel="stylesheet" href="https://api.duanxianxia.com/static/css/common.css">
+  <script src="https://api.duanxianxia.com/static/js/echarts.min.js"></script>
+  <script src="https://api.duanxianxia.com/static/js/jquery.tablesort.min.js"></script>
+  <script src="https://api.duanxianxia.com/static/js/clipboard.min.js"></script>
   <style>
     ul,
     li {
@@ -215,7 +215,7 @@
     }
 
 
-    var ipaddr='https://duanxianxia.cn';
+    var ipaddr='https://api.duanxianxia.com';
     $(document).on("mouseover", '.kline', function(event) {
             if(window.parent.Liandong)return false;
             var code = $(this).attr('code');
@@ -448,7 +448,7 @@ zfChart.setOption(zfoption);
 
 
     /*
-    var ws = new WebSocket("wss://vip.duanxianxia.cn/wss2");
+    var ws = new WebSocket("wss://duanxianxia.com/wss2");
     ws.onopen = function() {}
 
     ws.onmessage = function(e) {
@@ -494,7 +494,7 @@ zfChart.setOption(zfoption);
 
     function createWebSocket() {
 
-        ws = new WebSocket("wss://vip.duanxianxia.cn/wss2");
+        ws = new WebSocket("wss://duanxianxia.com/wss2");
 
     ws.onopen = function() {
         console.log("WebSocket 已连接");

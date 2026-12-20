@@ -21,50 +21,58 @@
   body.dark #bar button { color: #ff9a86; border-color: #ff9a86; }
   #bar button:disabled { opacity: .5; cursor: default; }
   #hint { color: #9aa3a0; font-size: 11px; }
-  #main { flex: 1; min-height: 0; display: flex; gap: 8px; }
-  #list { flex: 0 0 420px; min-width: 0; overflow: auto; border: 1px solid #e6e9e4; border-radius: 6px; }
-  body.dark #list { border-color: #343a36; }
-  .item { padding: 8px 10px; border-bottom: 1px solid #eef1ed; cursor: pointer; }
-  body.dark .item { border-color: #2b312d; }
-  .item:hover { background: #f6f8f4; }
-  body.dark .item:hover { background: #262c28; }
-  .item.on { background: #fdf3f1; box-shadow: inset 3px 0 0 #d2453a; }
-  body.dark .item.on { background: #322624; box-shadow: inset 3px 0 0 #ff7a63; }
-  .line1 { display: flex; align-items: center; gap: 6px; }
-  .line1 .model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-  .line1 .time { color: #9aa3a0; font-size: 10px; font-variant-numeric: tabular-nums; }
-  .line2 { margin-top: 3px; color: #8a948e; font-size: 10px; }
-  .line3 { margin-top: 2px; color: #9aa3a0; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sid { cursor: pointer; border-bottom: 1px dotted currentColor; }
-  .sid:hover { color: #d2453a; }
-  body.dark .sid:hover { color: #ff9a86; }
+  #main { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px 320px 1fr; gap: 8px; }
+  @media (max-width: 900px) { #main { grid-template-columns: 160px 260px 1fr; } }
+  @media (max-width: 700px) { #main { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; } }
+  .col { min-width: 0; overflow: auto; border: 1px solid #e6e9e4; border-radius: 6px; }
+  body.dark .col { border-color: #343a36; }
+  .col-head { padding: 6px 10px; font-weight: 600; color: #3f4a44; border-bottom: 1px solid #eef1ed; position: sticky; top: 0; background: #fff; z-index: 1; }
+  body.dark .col-head { color: #d6dcd8; border-color: #2b312d; background: #232825; }
+  /* 第一列：会话 */
+  .sess-item { padding: 7px 10px; border-bottom: 1px solid #eef1ed; cursor: pointer; }
+  body.dark .sess-item { border-color: #2b312d; }
+  .sess-item:hover { background: #f6f8f4; }
+  body.dark .sess-item:hover { background: #262c28; }
+  .sess-item.on { background: #fdf3f1; box-shadow: inset 3px 0 0 #d2453a; }
+  body.dark .sess-item.on { background: #322624; box-shadow: inset 3px 0 0 #ff7a63; }
+  .sess-id { font-family: ui-monospace, Consolas, monospace; font-size: 10px; color: #8a948e; word-break: break-all; }
+  .sess-name { font-size: 11px; color: #3f4a44; font-weight: 600; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.dark .sess-name { color: #d6dcd8; }
+  .sess-count { color: #9aa3a0; font-size: 10px; margin-top: 2px; }
+  /* 第二列：请求 */
+  .req-item { padding: 7px 10px; border-bottom: 1px solid #eef1ed; cursor: pointer; }
+  body.dark .req-item { border-color: #2b312d; }
+  .req-item:hover { background: #f6f8f4; }
+  body.dark .req-item:hover { background: #262c28; }
+  .req-item.on { background: #fdf3f1; box-shadow: inset 3px 0 0 #d2453a; }
+  body.dark .req-item.on { background: #322624; box-shadow: inset 3px 0 0 #ff7a63; }
+  .req-line1 { display: flex; align-items: center; gap: 6px; }
+  .req-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 11px; }
+  .req-time { color: #9aa3a0; font-size: 10px; font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+  .req-line2 { margin-top: 3px; color: #8a948e; font-size: 10px; }
+  .req-line3 { margin-top: 2px; color: #9aa3a0; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .st { display: inline-block; padding: 1px 6px; border-radius: 9px; font-size: 10px; flex: 0 0 auto; }
   .st.ok { background: rgba(26,157,106,.12); color: #1a9d6a; }
   .st.err { background: rgba(210,69,58,.12); color: #d2453a; }
   body.dark .st.err { background: rgba(255,122,99,.16); color: #ff9a86; }
   .st.pending { background: rgba(216,157,46,.14); color: #b8821c; }
-  body.dark .st.pending { background: rgba(240,180,60,.16); color: #e8b84b; }
   .more { display: block; width: 100%; padding: 8px; border: 0; border-top: 1px solid #eef1ed; background: #fafbf9; color: #8a948e; cursor: pointer; font-size: 11px; }
   body.dark .more { background: #232825; border-color: #2b312d; color: #8b958f; }
-  #detail { flex: 1; min-width: 0; overflow: auto; border: 1px solid #e6e9e4; border-radius: 6px; padding: 10px; box-sizing: border-box; }
-  body.dark #detail { border-color: #343a36; }
+  /* 第三列：详情 */
+  #detail { padding: 10px; box-sizing: border-box; }
   .empty { padding: 26px 0; text-align: center; color: #9aa3a0; }
   .meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 12px; margin-bottom: 8px; }
   .meta span { color: #8a948e; font-size: 11px; }
   .meta b { color: #3f4a44; font-weight: 600; word-break: break-all; }
   body.dark .meta b { color: #d6dcd8; }
-  .tabs { display: flex; gap: 6px; margin: 8px 0 6px; align-items: center; }
+  .tabs { display: flex; gap: 6px; margin: 8px 0 6px; align-items: center; flex-wrap: wrap; }
   .tabs button { font-family: inherit; font-size: 11px; padding: 4px 10px; border: 1px solid #d9ded8; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
   .tabs button.on { border-color: #d2453a; color: #d2453a; }
   body.dark .tabs button.on { border-color: #ff9a86; color: #ff9a86; }
   .tabs .copy-req { margin-left: auto; border-color: #d2453a; color: #d2453a; }
   body.dark .tabs .copy-req { border-color: #ff9a86; color: #ff9a86; }
-  .pane { margin: 0; padding: 10px; min-height: 220px; max-height: calc(100vh - 220px); overflow: auto; background: #fafbf9; border-radius: 5px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.6; }
+  .pane { margin: 0; padding: 10px; min-height: 200px; max-height: calc(100vh - 280px); overflow: auto; background: #fafbf9; border-radius: 5px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.6; }
   body.dark .pane { background: #1d211f; }
-  @media (max-width: 760px) {
-    #main { flex-direction: column; }
-    #list { flex: 0 0 38%; }
-  }
 </style>
 </head>
 <body>
@@ -79,20 +87,28 @@
     </select>
     <input id="q" type="text" placeholder="按事件 / 任务 / 会话 / 模型筛选">
     <button type="button" id="refreshBtn">刷新</button>
-    <span id="hint">列表按时间倒序；点击记录查看完整请求、响应与思考过程</span>
+    <span id="hint">左列选会话 → 中列选请求 → 右列看完整请求、响应与思考过程</span>
   </div>
   <div id="main">
-    <div id="list"><div class="empty">加载中…</div></div>
-    <div id="detail"><div class="empty">← 点击左侧记录查看请求与响应</div></div>
+    <div class="col" id="colSessions">
+      <div class="col-head">会话</div>
+      <div id="sessionList"><div class="empty">加载中…</div></div>
+    </div>
+    <div class="col" id="colRequests">
+      <div class="col-head">请求</div>
+      <div id="requestList"><div class="empty">← 先在左侧选择会话</div></div>
+    </div>
+    <div class="col" id="detail"><div class="empty">← 在中间列选择请求查看详情</div></div>
   </div>
 </div>
 <script>
 (function () {
   if (new URLSearchParams(location.search).get('theme') === 'dark') document.body.classList.add('dark')
 
-  var listEl = document.getElementById('list')
+  var sessionListEl = document.getElementById('sessionList')
+  var requestListEl = document.getElementById('requestList')
   var detailEl = document.getElementById('detail')
-  var state = { logs: [], offset: 0, hasMore: false, selectedId: 0, loading: false, seq: 0 }
+  var state = { logs: [], offset: 0, hasMore: false, selectedSession: '', selectedId: 0, loading: false, seq: 0 }
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
@@ -105,7 +121,11 @@
     return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
   }
   function stageLabel(stage) {
-    return { 'main-analysis': '主分析', 'stock-disambiguation': '标的消歧', 'task': '任务失败', 'analyze': '同步分析失败' }[stage] || stage || '分析'
+    return { 'main-analysis': '主分析', 'stock-disambiguation': '标的消歧', 'task': '任务失败', 'analyze': '同步分析失败',
+      'route': '路由', 'macro-facts': '宏观·事实', 'macro-expectation': '宏观·预期差',
+      'macro-transmission': '宏观·传导', 'macro-mapping': '宏观·映射', 'macro-pricing': '宏观·定价',
+      'macro-sustainability': '宏观·可持续', 'macro-conclusion': '宏观·结论', 'report_outlook': '日报·展望'
+    }[stage] || stage || '分析'
   }
   function prettyJson(text) {
     if (!text) return '（空）'
@@ -124,16 +144,28 @@
     } catch (e) { return String(text) }
   }
 
+  /** 按 sessionId 分组；无 sessionId 的归入 '(无会话)' */
+  function groupBySession(logs) {
+    var map = {}
+    var order = []
+    for (var i = 0; i < logs.length; i++) {
+      var sid = logs[i].sessionId || '(无会话)'
+      if (!map[sid]) { map[sid] = []; order.push(sid) }
+      map[sid].push(logs[i])
+    }
+    return { map: map, order: order }
+  }
+
   function load(reset) {
     if (state.loading) return
     state.loading = true
-    if (reset) { state.offset = 0; state.logs = []; state.selectedId = 0 }
+    if (reset) { state.offset = 0; state.logs = []; state.selectedSession = ''; state.selectedId = 0 }
     var qs = new URLSearchParams({ limit: '50', offset: String(state.offset) })
     var status = document.getElementById('status').value
     if (status) qs.set('status', status)
     var q = document.getElementById('q').value.trim()
     if (q) qs.set('q', q)
-    if (reset) listEl.innerHTML = '<div class="empty">加载中…</div>'
+    if (reset) sessionListEl.innerHTML = '<div class="empty">加载中…</div>'
     fetch('/api/analyze/logs?' + qs.toString())
       .then(function (res) { return res.json() })
       .then(function (data) {
@@ -141,46 +173,77 @@
         state.logs = reset ? data.logs : state.logs.concat(data.logs)
         state.hasMore = !!data.hasMore
         state.offset = state.logs.length
-        renderList()
-        if (reset && state.logs.length) selectLog(state.logs[0].id)
+        renderSessions()
+        if (reset && state.logs.length) {
+          var first = state.logs[0].sessionId || '(无会话)'
+          selectSession(first)
+        }
       })
-      .catch(function (err) { listEl.innerHTML = '<div class="empty">加载失败：' + esc(err.message) + '</div>' })
+      .catch(function (err) { sessionListEl.innerHTML = '<div class="empty">加载失败：' + esc(err.message) + '</div>' })
       .finally(function () { state.loading = false })
   }
 
-  function renderList() {
-    if (!state.logs.length) { listEl.innerHTML = '<div class="empty">暂无记录</div>'; return }
-    listEl.innerHTML = state.logs.map(function (log) {
-      var ok = log.status === 'done'
-      var pending = log.status === 'pending'
-      var statusCls = pending ? 'pending' : (ok ? 'ok' : 'err')
-      var statusText = pending ? '已发出' : (ok ? '成功' : '失败')
-      return '<div class="item' + (log.id === state.selectedId ? ' on' : '') + '" data-id="' + log.id + '">' +
-        '<div class="line1"><span class="st ' + statusCls + '">' + statusText + '</span>' +
-        '<span class="model">' + esc(log.model || '-') + '</span><span class="time">' + esc(fmtTime(log.createdAt)) + '</span></div>' +
-        '<div class="line2">' + esc(stageLabel(log.stage)) + ' · 通道' + (log.channelIndex || 0) + ' · 尝试' + (log.attempt || 0) +
-        ' · 轮' + (log.round || 0) + ' · ' + esc(fmtDuration(log.durationMs)) +
-        (log.sessionId ? ' · <span class="sid" data-sid="' + esc(log.sessionId) + '" title="点击只看同一会话">会话 ' + esc(log.sessionId.slice(0, 8)) + '</span>' : '') + '</div>' +
-        '<div class="line3">' + esc(log.error || ('请求 ' + (log.requestChars || 0) + ' 字 / 响应 ' + (log.responseChars || 0) + ' 字')) + '</div>' +
+  function renderSessions() {
+    if (!state.logs.length) { sessionListEl.innerHTML = '<div class="empty">暂无记录</div>'; return }
+    var grouped = groupBySession(state.logs)
+    sessionListEl.innerHTML = grouped.order.map(function (sid) {
+      var reqs = grouped.map[sid]
+      var count = reqs.length
+      // 取该会话最早一条请求的 eventTitle 作为自动命名
+      var name = ''
+      for (var i = 0; i < reqs.length; i++) {
+        if (reqs[i].eventTitle) { name = reqs[i].eventTitle; break }
+      }
+      var nameLine = name
+        ? '<div class="sess-name" title="' + esc(name) + '">' + esc(name.length > 28 ? name.slice(0, 28) + '…' : name) + '</div>'
+        : ''
+      return '<div class="sess-item' + (sid === state.selectedSession ? ' on' : '') + '" data-sid="' + esc(sid) + '">' +
+        nameLine +
+        '<div class="sess-id">' + esc(sid.length > 24 ? sid.slice(0, 24) + '…' : sid) + '</div>' +
+        '<div class="sess-count">' + count + ' 条请求</div>' +
       '</div>'
     }).join('') + (state.hasMore ? '<button type="button" class="more" id="moreBtn">加载更多</button>' : '')
-    listEl.querySelectorAll('.item').forEach(function (el) {
-      el.addEventListener('click', function () { selectLog(Number(el.getAttribute('data-id'))) })
-    })
-    listEl.querySelectorAll('.sid').forEach(function (el) {
-      el.addEventListener('click', function (e) {
-        e.stopPropagation()
-        document.getElementById('q').value = el.getAttribute('data-sid')
-        load(true)
-      })
+    sessionListEl.querySelectorAll('.sess-item').forEach(function (el) {
+      el.addEventListener('click', function () { selectSession(el.getAttribute('data-sid')) })
     })
     var more = document.getElementById('moreBtn')
     if (more) more.addEventListener('click', function () { load(false) })
   }
 
+  function selectSession(sid) {
+    state.selectedSession = sid
+    state.selectedId = 0
+    sessionListEl.querySelectorAll('.sess-item').forEach(function (el) {
+      el.classList.toggle('on', el.getAttribute('data-sid') === sid)
+    })
+    var grouped = groupBySession(state.logs)
+    var reqs = grouped.map[sid] || []
+    if (!reqs.length) { requestListEl.innerHTML = '<div class="empty">该会话暂无请求</div>'; detailEl.innerHTML = '<div class="empty">← 在中间列选择请求查看详情</div>'; return }
+    renderRequests(reqs)
+    selectLog(reqs[0].id)
+  }
+
+  function renderRequests(reqs) {
+    requestListEl.innerHTML = reqs.map(function (log) {
+      var ok = log.status === 'done'
+      var pending = log.status === 'pending'
+      var cls = pending ? 'pending' : (ok ? 'ok' : 'err')
+      var stText = pending ? '已发出' : (ok ? '成功' : '失败')
+      return '<div class="req-item' + (log.id === state.selectedId ? ' on' : '') + '" data-id="' + log.id + '">' +
+        '<div class="req-line1"><span class="st ' + cls + '">' + stText + '</span>' +
+        '<span class="req-model">' + esc(log.model || '-') + '</span><span class="req-time">' + esc(fmtTime(log.createdAt)) + '</span></div>' +
+        '<div class="req-line2">' + esc(stageLabel(log.stage)) + ' · 通道' + (log.channelIndex || 0) + ' · 轮' + (log.round || 0) + ' · ' + esc(fmtDuration(log.durationMs)) + '</div>' +
+        '<div class="req-line3">' + esc(log.error || ('请求 ' + (log.requestChars || 0) + ' 字 / 响应 ' + (log.responseChars || 0) + ' 字')) + '</div>' +
+      '</div>'
+    }).join('')
+    requestListEl.querySelectorAll('.req-item').forEach(function (el) {
+      el.addEventListener('click', function () { selectLog(Number(el.getAttribute('data-id'))) })
+    })
+  }
+
   function selectLog(id) {
     state.selectedId = id
-    listEl.querySelectorAll('.item').forEach(function (el) {
+    requestListEl.querySelectorAll('.req-item').forEach(function (el) {
       el.classList.toggle('on', Number(el.getAttribute('data-id')) === id)
     })
     var seq = ++state.seq
@@ -222,8 +285,8 @@
     }).join('') + '</div>'
     if (log.error) html += '<div class="meta"><span>错误：<b style="color:#d2453a">' + esc(log.error) + '</b></span></div>'
     html += '<div class="tabs">' +
-      '<button type="button" data-tab="req" class="on">请求（' + String(panes.req).length + ' 字）</button>' +
-      '<button type="button" data-tab="resp">响应（' + String(panes.resp).length + ' 字）</button>' +
+      '<button type="button" data-tab="req" class="on">请求报文（' + String(panes.req).length + ' 字）</button>' +
+      '<button type="button" data-tab="resp">响应结构（' + String(panes.resp).length + ' 字）</button>' +
       '<button type="button" data-tab="think">思考过程（' + String(panes.think).length + ' 字）</button>' +
       '<button type="button" class="copy-req" id="copyReqBtn">复制请求报文</button>' +
       '</div><pre class="pane" id="pane"></pre>'

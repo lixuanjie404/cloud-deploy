@@ -115,15 +115,15 @@ function sampleMacro() {
   }
 }
 
-test('消息类型共八类，宏观策略在列', () => {
-  assert.deepEqual(MESSAGE_TYPES, ['宏观策略', '复盘', '主题观点', '资讯汇总', '政策', '文件图片分享', '其他'])
+test('消息类型共五类', () => {
+  assert.deepEqual(MESSAGE_TYPES, ['政策', '产业进度', '个股推荐', '券商报告及复盘', '消息早报'])
 })
 
 test('消息类型输出归一：精确、包含与未知', () => {
-  assert.equal(normalizeMessageType({ type: '宏观策略' }).type, '宏观策略')
-  assert.equal(normalizeMessageType({ type: '宏观策略（货币政策）' }).type, '宏观策略')
-  assert.equal(normalizeMessageType({ type: '券商研报' }).type, '其他')
-  assert.equal(normalizeMessageType(null).type, '其他')
+  assert.equal(normalizeMessageType({ type: '政策' }).type, '政策')
+  assert.equal(normalizeMessageType({ type: '政策（货币政策）' }).type, '政策')
+  assert.equal(normalizeMessageType({ type: '券商研报' }).type, '券商报告及复盘')
+  assert.equal(normalizeMessageType(null).type, '消息早报')
   assert.equal(normalizeMessageType({ type: '政策', confidence: 3 }).confidence, 1)
 })
 
@@ -131,26 +131,25 @@ test('分类提示词覆盖全部类别与判定口径', () => {
   const text = buildTriageMessages({ title: '央行降准', content: '降准 0.5 个百分点', source: '新华财经' })
     .map((m) => m.content).join('\n')
   for (const type of MESSAGE_TYPES) assert.ok(text.includes(type), type)
-  assert.match(text, /券商研报/)
   assert.match(text, /央行降准/)
   assert.match(text, /message_type/)
 })
 
-test('类型识别失败时回落到「其他」并保持原分析路径', async () => {
+test('类型识别失败时回落到「消息早报」并保持原分析路径', async () => {
   const { route, messageType } = await routeAndClassify({ title: '某公司调研纪要' }, {})
-  assert.equal(messageType.type, '其他')
+  assert.equal(messageType.type, '消息早报')
   assert.equal(messageType.source, 'fallback')
   assert.equal(route.source, 'rules-fallback')
-  assert.deepEqual(fallbackMessageType().type, '其他')
+  assert.deepEqual(fallbackMessageType().type, '消息早报')
 })
 
-test('每轮 LLM 调用超时固定 10 分钟，工具轮次有上限', () => {
+test('每轮 LLM 调用超时固定 10 分钟，工具轮次默认不设上限', () => {
   assert.equal(MACRO_STEP_TIMEOUT_MS, 600000)
   assert.equal(MACRO_TYPE, '宏观策略')
-  assert.equal(macroToolsMaxRounds({}), 4)
+  assert.equal(macroToolsMaxRounds({}), Infinity)
   assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '2' }), 2)
-  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '99' }), 8)
-  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '0' }), 4)
+  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '99' }), 99)
+  assert.equal(macroToolsMaxRounds({ MACRO_TOOLS_MAX_ROUNDS: '0' }), Infinity)
 })
 
 test('五维得分确定性汇总为总分与信号级别', () => {
@@ -287,7 +286,7 @@ test('中断重投后从断点续跑：已完成步骤不再调 LLM', async () =
   }
 })
 
-test('流水线一次调用完成路由与类型识别，宏观策略走七步分支并产出钉钉模板', async () => {
+test('流水线一次调用完成路由与类型识别，宏观政策路由走七步分支并产出钉钉模板', async () => {
   const originalFetch = globalThis.fetch
   const sample = sampleMacro()
   let triageCalls = 0
@@ -303,7 +302,7 @@ test('流水线一次调用完成路由与类型识别，宏观策略走七步�
         transmission_chain: '政策→流动性→个股',
         confidence: 0.9,
         route_note: '测试路由',
-        message_type: '宏观策略',
+        message_type: '政策',
         message_type_reason: '降准影响利率与流动性',
         message_type_confidence: 0.9,
       })
@@ -324,7 +323,7 @@ test('流水线一次调用完成路由与类型识别，宏观策略走七步�
     )
     assert.equal(triageCalls, 1)
     assert.equal(data.type, '宏观策略')
-    assert.equal(data.messageType.type, '宏观策略')
+    assert.equal(data.messageType.type, '政策')
     assert.equal(data.macro.scores.total, 81)
     assert.equal(data.card, data.macroCard)
     assert.match(data.card, /^【宏观策略消息分析结果】/)

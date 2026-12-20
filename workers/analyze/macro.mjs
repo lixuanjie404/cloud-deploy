@@ -236,9 +236,14 @@ async function runStep(def, ctx) {
   return { result: stripPrivate(parsed), model, toolRounds }
 }
 
-/** 每步工具轮次上限（1–8）：不设上限时单步可能无限循环工具调用，任务永远收不了尾 */
+/**
+ * 每步工具轮次上限：不设上限时单步可能无限循环工具调用，任务永远收不了尾。
+ * 默认 Infinity（不限制），可通过 MACRO_TOOLS_MAX_ROUNDS 显式设限。
+ * 任务总超时（ANALYSIS_TASK_TIMEOUT）与单次请求超时（MACRO_STEP_TIMEOUT_MS）是最终兜底。
+ */
 export function macroToolsMaxRounds(env) {
-  return Math.min(8, Math.max(1, Number(env && env.MACRO_TOOLS_MAX_ROUNDS) || 4))
+  const configured = Number(env && env.MACRO_TOOLS_MAX_ROUNDS)
+  return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : Infinity
 }
 
 /**

@@ -411,7 +411,7 @@
     <header class="top">
       <div>
         <h1>今日市场</h1>
-        <div class="sub">市场概况 · 爆发板块 · 数据源 duanxianxia.cn</div>
+        <div class="sub">市场概况 · 爆发板块 · 数据源 duanxianxia.com</div>
       </div>
       <div class="top-actions">
         <span id="updated"></span>
@@ -495,7 +495,7 @@
     </div>
 
     <footer>
-      数据源 <a href="https://duanxianxia.cn" target="_blank" rel="noopener noreferrer">duanxianxia.cn</a> · 每 60 秒自动刷新 · 主题跟随首页设置
+      数据源 <a href="https://duanxianxia.com" target="_blank" rel="noopener noreferrer">duanxianxia.com</a> · 每 60 秒自动刷新 · 主题跟随首页设置
     </footer>
   </div>
 
@@ -510,7 +510,8 @@
 
   <script>
     $(function () {
-      const API = 'https://duanxianxia.cn/api'
+      // 统一走同源 Worker 代理（/api/* → 上游），避免直连上游的跨域与域名变更问题
+      const API = '/api'
 
       // 主题跟随首页（site_theme: dark / light，未设置时跟随系统）
       const savedTheme = localStorage.getItem('site_theme')
@@ -951,7 +952,7 @@
           s.onload = function () { window.echarts ? resolve() : reject(new Error('图表库未就绪')) }
           s.onerror = function () {
             const f = document.createElement('script')
-            f.src = 'https://duanxianxia.cn/static/js/echarts.min.js'
+            f.src = 'https://api.duanxianxia.com/static/js/echarts.min.js'
             f.onload = function () { window.echarts ? resolve() : reject(new Error('图表库未就绪')) }
             f.onerror = function () { reject(new Error('图表库加载失败')) }
             document.head.appendChild(f)

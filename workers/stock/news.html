@@ -5,13 +5,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=0,viewport-fit=cover">
   <title>信息订阅</title>
-  <link rel="stylesheet" href="https://duanxianxia.cn/static/css/bootstrap.min.css">
-  <script src="https://duanxianxia.cn/static/js/jquery.min.js"></script>
-  <link rel="stylesheet" href="https://duanxianxia.cn/static/css/index.css">
-  <link rel="stylesheet" href="https://duanxianxia.cn/static/css/common.css">
+  <link rel="stylesheet" href="https://api.duanxianxia.com/static/css/bootstrap.min.css">
+  <script src="https://api.duanxianxia.com/static/js/jquery.min.js"></script>
+  <link rel="stylesheet" href="https://api.duanxianxia.com/static/css/index.css">
+  <link rel="stylesheet" href="https://api.duanxianxia.com/static/css/common.css">
   <script src="https://res.wx.qq.com/open/js/jweixin-1.6.0.js"></script>
-  <!--  <link rel="stylesheet" href="https://duanxianxia.cn/static/js/layer/theme/default/layer.css">-->
-  <!--  <script src="https://duanxianxia.cn/static/js/layer/layer.js"></script>-->
+  <!--  <link rel="stylesheet" href="https://api.duanxianxia.com/static/js/layer/theme/default/layer.css">-->
+  <!--  <script src="https://api.duanxianxia.com/static/js/layer/layer.js"></script>-->
   <script src="./static/js/layui/layui.js"></script>
   <link rel="stylesheet" href="./static/js/layui/css/layui.css">
   <style>
@@ -454,7 +454,7 @@
 </div>
 </body>
 
-<!--<script type="text/javascript" src='http://duanxianxia.cn/static/js/juhenews.js?v6'/>-->
+<!--<script type="text/javascript" src='https://api.duanxianxia.com/static/js/juhenews.js?v6'/>-->
 <script type="text/javascript">
   wx.config({
     debug: false, // 开启调试模式,调用的所有api的返回值会在客户端alert出来，若要查看传入的参数，可以在pc端打开，参数信息会通过log打出，仅在pc端时才会打印。
@@ -468,9 +468,9 @@
   wx.ready(function () { //需在用户可能点击分享按钮前就先调用
     wx.updateAppMessageShareData({
       title: '工作台-信息订阅', // 分享标题
-      desc: 'duanxianxia.cn', // 分享描述
+      desc: 'duanxianxia.com', // 分享描述
       link: window.location.href, // 分享链接，该链接域名或路径必须与当前页面对应的公众号JS安全域名一致
-      imgUrl: 'https://duanxianxia.cn/static/img/xia.png', // 分享图标
+      imgUrl: 'https://api.duanxianxia.com/static/img/xia.png', // 分享图标
       success: function () {
         // 设置成功
       }
@@ -478,8 +478,8 @@
 
     wx.updateTimelineShareData({
       title: '工作台-信息订阅', // 分享标题
-      link: 'http://duanxianxia.cn/web/readnews/tdx/all', // 分享链接，该链接域名或路径必须与当前页面对应的公众号JS安全域名一致
-      imgUrl: 'https://duanxianxia.cn/static/img/xia.png', // 分享图标
+      link: 'https://duanxianxia.com', // 分享链接，该链接域名或路径必须与当前页面对应的公众号JS安全域名一致
+      imgUrl: 'https://api.duanxianxia.com/static/img/xia.png', // 分享图标
       success: function () {
         // 设置成功
       }
@@ -581,7 +581,7 @@
       $("#" + v).show()
   });*/
 
-  var host = 'https://duanxianxia.cn'
+  var host = 'https://api.duanxianxia.com'
 
   const sleep = (delay) => new Promise((resolve) => setTimeout(resolve, delay))
   class AudioQueue {
@@ -1015,7 +1015,7 @@
     const isReconnect = true  // 是否自动重连
 
     function createWebSocket () {
-      ws = new WebSocket('wss://duanxianxia.cn/wss1')
+      ws = new WebSocket('wss://duanxianxia.com/wss1')
 
       ws.onopen = function () {
         console.log('WebSocket 已连接')

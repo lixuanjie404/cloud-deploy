@@ -7,7 +7,25 @@
 这是一个 **Cloudflare Workers** 项目，支持两种部署方式：
 - **Cloudflare Workers**（生产环境）：`workers/index.js`
 
-项目提供股票交易相关的静态 HTML 页面，并将 API 请求代理到后端 `duanxianxia.cn`。
+项目提供股票交易相关的静态 HTML 页面，并将 API 请求代理到后端 `api.duanxianxia.com`。
+
+> **上游域名（2026-12-20）**：`duanxianxia.cn` 已全域失效（**连根路径都返回 nginx 403**，此前文档记的
+> 「接口日限额（403）」是误判——同主机的其它 `/api/*` 路径正常返回 200/404，只有 `.cn` 整个域名被拦）。
+> `duanxianxia.com` 主站可用，但 nginx 单独拦掉了 `/api/getLiveByStrong`，且 `/static/*` 与 `/web/*`
+> 在其上都是 404。业务接口与静态资源现统一走 **`https://api.duanxianxia.com`**（CORS 开放
+> `Access-Control-Allow-Origin: *`；`getLiveByStrong` / `getWebKaipanPlate` / `getWebKaipanStock` /
+> `getLastQxlive` / `getZtliveData` / `jquery` / `bootstrap` / `echarts` 等均已实测 200）。
+>
+> 改动范围（同一根因，一并迁移）：
+> - `workers/routes.mjs` 的 `PROXY_TARGET`（影响所有走 `/api/*` 代理回退的页面）
+> - `workers/fetch/eastmoney.js` 的 `DXX_API`（收盘日报的今日市场快照）
+> - `workers/stock/` 各页的 API 基址与 `/static/*` 资源引用（`index` / `core` / `news` / `qxlive` / `yidong` / `ztlive` / `js/web_ztlive.js`）
+> - WebSocket：`wss://duanxianxia.cn/wss1`、`wss://vip.duanxianxia.cn/wss2` → `wss://duanxianxia.com/wss{1,2}`（该主机这两个路径返回 400，即端点存在但需升级头；`api.` 主机上同路径是 404，`vip.` 子域已不解析）
+> - `index.html` 时间轴里指向 `duanxianxia.cn/web/*`、`/lt` 的外链：这些深层路由在新站**服务端直接 404**（SPA 无回退，`/jjlive`、`/datafupan` 等实测均 404，无法给出可验证的深链），已统一指向 `https://duanxianxia.com` 站点首页。若后续拿到新站的正确深链，需再替换。
+>
+> 例外：`workers/fetch/dxx.js` 的 `https://x.duanxianxia.cn`（`fetchDxxThemes`，带 Bearer token）是**独立存活**
+> 的服务，无 token 时 403 属正常，未改动。仍未通的是 `/api/sector`（新主机 404，`sector.html` 待找替代接口）。
+> `workers2/` 为未启用的旧目录，未跟随修改。
 
 ## 网站定位与风格
 
@@ -63,7 +81,7 @@ npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 
 ## 架构
 
 ### 入口文件
-- **`workers/index.js`**: Cloudflare Workers 请求处理器 — 将 `/api/*` 请求代理到 `duanxianxia.cn` 后端，包含 30 分钟缓存
+- **`workers/index.js`**: Cloudflare Workers 请求处理器 — 将 `/api/*` 请求代理到 `api.duanxianxia.com` 后端，包含 30 分钟缓存
 
 ### 静态资源
 - **`workers/stock/`**: 用于 Cloudflare Workers 部署的 HTML 和 JS 文件
@@ -72,7 +90,7 @@ npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 
 - `/message` → 返回 "Hello, World!"
 - `/random` 或 `/uuid` → 返回随机 UUID（可设置调试器断点）
 - `/api/db/*` → MySQL 只读接口（见下），命中后不进入代理
-- `/api/*` → 代理到 `https://duanxianxia.cn/api/*`，使用 30 分钟缓存
+- `/api/*` → 代理到 `https://api.duanxianxia.com/api/*`，使用 30 分钟缓存
 - 其他路由 → 404
 
 ### MySQL 只读接口（workers/db.js）
@@ -85,7 +103,7 @@ npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 
 | `GET /api/db/tables` | 列出库中可读表；设了 `DB_TABLES` 时只返回白名单内的表 |
 | `GET /api/db/table/:name` | 读表数据，支持 `limit`（≤500，默认 50）/ `offset` / `order` / `dir` / `fields` |
 | `GET /api/kline/:code` | 个股日线（默认 120 根），支持 `days`（10-300）/ `adjust`（raw 或 hfq）；仅 index 页「600127 量价」按钮使用，未全站铺开 |
-| `GET /api/intraday/amount` | 分时量能（默认 `code=sh000001`），返回当日累计成交额与上一交易日全天成交额；供 `/amount` 页面使用 |
+| `GET /api/intraday/amount` | 沪深两市分时量能（固定合并两市场，忽略 `code`），返回当日累计成交额、上一交易日全天成交额 `prevTotal` 与上一交易日分时累计 `prevDay`；供 `/amount.html` 画今日 / 昨日同期双曲线与较昨日增幅 |
 | `GET /api/intraday/stock/:code` | 指定代码的分时走势，含 09:15-09:25 集合竞价虚拟撮合点；`?days=2-5` 连续多日分时（走 push2his，无竞价段，响应 `days` 回填逐日昨收）；供走势详情弹窗使用 |
 | `GET /api/suggest?q=` | 标的检索（拼音首字母/全拼/中文/代码前缀），数据源东财 suggest，仅返回 A 股；供走势弹窗按名称首字母选标的 |
 
@@ -112,6 +130,15 @@ npm run dev
 - 独立性按标的最后日期对齐基准（`factors.independence`），基准过期覆盖不到时返回 `null`，不会用错位的两段相减。
 - 写入口径必须与读一致：指数落表 code 是 `indexDbCode()` → `idx_sh000300`（2026-11-25 修了 cron 写成 `000300` 导致指数停在 10-16 的 bug）。
 - 本机 wrangler（workerd）到 `push2his` 常被 `Network connection lost` 断连，node 直连正常；本地验证补全链路可在 `.tmp` 下用 node 脚本直接调 `runBarFill(env, missing, stale)`，`env` 用 `DB_*`。
+- **交易日参照日必须由调用方显式传入（2026-12-20）**：`diffBars()` 的 `refDate` 原先取 `latestBarDate(tableData)`（表内各序列最晚日的最大值）。交易日当天的日K要等收盘后 Cron 才落表，盘内表内最新日仍是昨天，用它当参照时 `bars[末].date < refDate` 恒为 false，**当天的日K永远不会被判 stale、永远拉不到，因子实际算在昨天那根上**。现 `feat.js` 用 `resolveTradeDate()` 先以沪深300日K末根判定出实际交易日（今天能在末 15 根里找到即为交易日），再把该日作为 `refDate` 传入；不传时 `diffBars` 仍回退表内最新日，保持旧调用方语义。
+- **`/api/feat/candidates` 与 `/api/feat/factor` 的交易日判定（2026-12-20）**：`resolveTradeDate(env, requested, fallbackDate)` 用指数日K判定「今天是否为交易日」，返回 `{ date, requested, today, tradingToday, source, lastBar }`。`date` 为实际拉情绪池与展示的交易日，`requested` 为调用方原始请求日期——两者不同即发生过回落（周末/假期），响应体同时给出供前端提示。**上游 `fetchPool` 对非交易日日期不报错、直接回吐最近一个交易日的池子**（实测 `20261220/19/18` 返回完全相同的 50 涨停/17 炸板），所以 date 传错只会静默给错日期，必须靠这个门判定。指定历史日期须该日真实存在于日K中才按指定日走（支持下钻），用 `want <= lastBar` 这类字符串比较会把几十年前的日期也当成交易日。判定结果按分钟记忆（`tradeDateMemo`，键含日历日）；缓存键用解析后的交易日，故周六/周日请求落到同一个交易日、共用同一缓存条目。
+- **上游不可达时的兜底日（2026-12-20）**：`resolveTradeDate` 的第三参 `fallbackDate` 由调用方传**表内最新日**（`handleCandidates` 读基准指数、`handleFactor` 用已读的 `tableData`），上游取不到日K或抛错时 `source='fallback'` 用它兜底。**不能用日历日兜底**——非交易日拿周日当交易日，`fetchPool` 会静默回吐周五的池子，正好重演原 bug。注意 `fetchDaily` 失败是**返回 `null` 而非抛错**，无日K同样走 fallback 路径，否则会带着 `lastBar=null` 报 `source='upstream'`，让下游误以为判定成功。
+- **同步现拉 `syncFetchGaps()`（2026-12-20）**：两个 feat 接口在 `diffBars` 之后同步补一批缺口，让**本次响应**即按当天日K算因子，而不只靠 `ctx.waitUntil` 的后台补全（后台补全只影响下一次请求）。只改内存 `tableData`、不写库，写库仍由 `runBarFill` 负责。基准（idx）始终优先，否则 `factors.independence` 的日期对齐守卫会把独立性置 `null`。**过期作业只拉尾部**（`bar.date >= lastDate`，通常 1~2 根），缺失作业（表内无数据）才全量拉——全历史会让响应体大两个数量级，在子请求数受限时只能覆盖少量标的，结果交易日当天大部分标的因子仍算在昨天那根上、而响应整体标注「今天」。上限 `SYNC_FETCH_LIMIT=24`。合并时**必须归一日期**：上游日K是 `'YYYY-MM-DD HH:mm:ss'`、表内是 `'YYYY-MM-DD'`，不归一会让同一天被当成两天各留一份，末根取到带时分秒那份而污染 `asOf`。
+- **响应里的日期口径（2026-12-20）**：顶层 `asOf` 恒等于本次展示的交易日（表达「按哪天计算」）；每个标的另带 `barDate`（该标的因子实际用到的日线末根），与之不同即该标的日K还没补到当天；`onDateCount` 为 `barDate == asOf` 的标的数，与 `count` 相等即本次响应口径完全统一。个别标的未补到当天时，不再靠顶层字段含糊表达，避免「整体标今天、个别标的其实是昨天」被读成全部按今天计算。
+
+### 日线日期归一化（workers/store.js）
+
+- `rowToBar()` 的 `date` 走 `toBarDate()`（2026-12-20 修）。mysql2 默认把 DATE 列解析成 JS Date，原先 `String(r.trade_date).slice(0, 10)` 产出的是 `"Fri Dec 18"` 这类**星期片段而非日期**，并泄进响应 `asOf`（曾复现 `asOf = "Wed Sep 30"`）。`toBarDate()` 对 Date 入参按 **UTC+8 取日历日**：直接 `toISOString()` 会错一天回退（北京时间当日 00:00 = 前一日 16:00 UTC），该错值还会污染 `diffBars` 的字符串比较与 `factors.independence` 的日期对齐守卫。`feat.js` 另有 `asOfDate()` 兜底，双端 `asOf` 恒为 `YYYY-MM-DD` 字符串。单测 `tests/feat.test.mjs`。
 
 ### 催化推演 · AI 多阶分析（现状 2026-12-02）
 
@@ -182,11 +209,26 @@ npm run dev
 
 ### 今日进度 · 量能图
 
-原来内嵌的 `https://www.duanxianxia.cn/web/amount` 依赖腾讯分时接口 `web.ifzq.gtimg.cn`，该接口现在返回 501 + WAF 跳转页，导致图表空白。现改为内嵌同源的 `/amount`（`workers/stock/amount.html`），数据走 `GET /api/intraday/amount`，由 Worker 代理东方财富分时接口（`push2.eastmoney.com`），并带一次重试。
+量能图**已完全移除 duanxianxia 数据源**（原内嵌 `https://www.duanxianxia.cn/web/amount`，依赖腾讯分时接口 `web.ifzq.gtimg.cn`，该接口返回 501 + WAF 跳转页，导致图表空白）。现内嵌同源页面 `/amount.html`（`workers/stock/amount.html`，由首页 `#amountFrame` 里的 iframe 承载），数据走 `GET /api/intraday/amount`，由 Worker 代理东方财富分时接口（`push2.eastmoney.com`）并带一次重试；页面内 echarts 走 jsDelivr / unpkg 公共 CDN 两级回退，不引用任何业务站点托管的静态资源。
 
 **口径：沪深两市合计**（`1.000001` 上证 + `0.399001` 深证，按分钟对齐求和）。单市口径会少掉一半左右（上证 2026-10-27 全天仅 6427 亿，而两市合计 14609 亿），曾因此被用户指出数据不对。
 
-图上是两市当日累计成交额曲线，虚线是上一交易日全天成交额（两市之和）；顶部三个数字为今日累计 / 昨日全天 / 按当前进度折算的预测值。
+图上是两市当日累计成交额曲线（深色实线 + 浅色面积）与上一交易日同期累计曲线（浅色虚线），两条线按时间点前向对齐；顶部三个数字为今日累计 / 昨日同期 / 实时推算的预测全天（含区间），**较昨日增幅只保留在悬浮提示里**（已从顶部数字区移除）。**不画水平参照线**：原「昨日全天」虚线已由昨日曲线自身表达，「预测全天」只保留顶部数字——小图里参照线标签无论放线端还是线侧都会与昨日曲线末端压叠（已用 echarts SSR 出图实测）。
+
+**边界与标注（2026-12-20）**：周末/假期上游返回的是最近一个工作日的全天数据，此时主曲线并非「今日」。页面按数据自带的日期判定：数据日期等于北京时间当天才称「今日累计」，否则标注为「MM-DD 累计」（日期直接标在数字区，不单设提示行）；基准只在隔一个日历日时才称「昨日同期 / 较昨日」，否则一律「前一工作日」。**数字区下方不设提示行**：预测的样本数与区间、非工作日的说明都不在页面上铺文字，日期信息由数字区的标签本身承载，需要时看悬浮提示。**页面文案统一走工作台语境，「交易」属第一档禁词，该页在 `index.html` 首屏 iframe 内直接可见，故全页用户可见文本对「交易 / 股 / 盘前盘中尾盘」零命中。**基准日期由 Worker 按**数据所属日期**过滤（`fetchPrevDayIntraday(secid, latestDate)`），若误用浏览器当天的日历日期，周末会挑到数据当天自己，出现「今日与昨日完全重合、增幅恒为 0」。增幅一律按同一时刻相比（取今日最后一个真实数据点对应的基准值），不用补齐到 15:00 的轴尾，否则会把半天与全天相除。无基准数据时昨日曲线留空、增幅显示 `--`，主图不受影响。单测 `tests/amount.test.mjs`。
+
+### 量能全天预测 · 历史同刻比率法（2026-12-20）
+
+`workers/forecast.js` 按**当前时刻**实时推算当日全天成交额，页面每分钟轮询即重算重渲染：9:30 算出的一万多亿，随行情推进到 11:00 自然回落到 1.4 万亿量级。
+
+- **方法**：对每个已收盘的历史交易日 d 算 `R_d(t) = 全天成交额 / 该时刻累计成交额`，预测 = 今日该时刻累计 × `median_d(R_d(t))`。用比率而非绝对值，缩量/放量周期自动适配、无需重调；用中位数而非均值/加权，实测最优。
+- **选型依据**（31 天实测回测，逐日只用该日之前的历史，防泄漏）：中位数中位误差 **3.30%**、均值 3.76%、近期加权 3.75%、前一交易日比率 6.32%、**原线性外推 28.87%（早盘能差 400-500%）**。区间取历史比率 P10/P90，实测覆盖率 92%。
+- **剖面分两段**（上游历史深度不同）：开市段 `09:30-09:34` 用分时 1 分钟数据（`ndays` **上限 5 天**，给 10/20/30/60 一律返回空），`09:35` 起用 5 分钟线（可回约 31 天；`klt=1` **只回 1 天**，故不能用）。非整 5 分钟的时刻按时间线性插值。
+- **9:30 是全天最不稳的时刻**：此时累计仅约 150 亿、比率高达 110 倍，实测中位误差 15.6%（09:35 降到 9.9%、10:00 7.8%、14:55 0.1%）。开市段取不到比率时**不回落到 5 分钟网格**——拿 09:35 的约 9 倍套在 09:30 上会得出一个看似合理、实则错一个数量级的数，宁可返回 `null` 让页面显示 `--`。
+- **防泄漏**：剖面只收**已收盘**的历史日，完整性按「点数达到候选日最大点数的 90%」判定，不写死根数——实测 1 分钟分时每天 240 个时刻点、5 分钟线 48 根，写死阈值会误杀整日；盘中当日与半日休市点数约为一半，被自然排除。
+- **性能**：剖面只依赖已收盘的历史日、一天内不变，按日期缓存在模块内（`getAmountProfile`），盘中每次预测只是一次乘法，不随页面轮询重复拉上游；构建失败时保留上一次剖面，避免整页降级。
+- **接口**：`/api/intraday/amount` 响应新增 `forecast`（`value` / `low` / `high` / `samples` / `source`，单位与 `cumulative` 一致为亿）；取不到时为 `null`，页面显示 `--`。`samples` 是**市场 × 工作日**的合计样本数：两个市场的 5 分钟窗口偶有错位（实测一新一旧、合并后横跨约 3 个月），比率法只依赖形态、对窗口错位不敏感，故按市场日合并取中位数（原先页面会标注「N 个历史样本」，该提示行已移除）。
+- **单测**：`tests/forecast.test.mjs`（比率查找、时间插值、开市段降级、防泄漏、分钟线行解析）。
 
 
 ### duanxianxia token 动态获取（2026-12-09）
@@ -204,7 +246,7 @@ duanxianxia 的 token 是 JWT，签发后 **3 天过期**，且每次登录生�
 
 - **模块**：`workers/report/`（`collect` 并行取数与交易日判定 → `build` 纯函数组装 → `persistence` 规则层持续性指标 → `outlook` LLM 归纳与确定性核验 → `render` 钉钉 markdown → `index` 编排与 HTTP → `store` 三张表），`workers/fetch/lhb.js` 龙虎榜取数，`push.js` 抽出共用的 `sendDingTalk`。
 - **段落顺序**：今日市场快照 → 指数 → 涨跌 → 板块 → 人气榜 → 龙虎榜（热门股席位 / 其余净买）→ 明日看点 → 今日分析。
-- **今日市场快照**：与 `market.html` 同一接口 `duanxianxia.cn/api/getLiveByStrong`（11 个指标取序列最后一点、板块强度 TOP8、主力流入 TOP5）+ 首位板块标的 `getWebKaipanStock`（返回 HTML 表格行，按列解析）。该接口有日限额（403），失败只降级不重试；快照随日报落库，19:10 不重复请求。其涨停数 / 封板率与东财涨停池口径不同，日报两处各自标注来源、不互相校正。
+- **今日市场快照**：与 `market.html` 同一接口 `api.duanxianxia.com/api/getLiveByStrong`（11 个指标取序列最后一点、板块强度 TOP8、主力流入 TOP5）+ 首位板块标的 `getWebKaipanStock`（返回 HTML 表格行，按列解析；该接口现同时回一个 `url`（指向 `qt.gtimg.cn` 的代码串），页面只取 `result`，无需改动）。失败只降级不重试；快照随日报落库，19:10 不重复请求。其涨停数 / 封板率与东财涨停池口径不同，日报两处各自标注来源、不互相校正。
 - **龙虎榜**：东财 datacenter `RPT_DAILYBILLBOARD_DETAILSNEW`（个股榜）与 `RPT_BILLBOARD_DAILYDETAILSBUY/SELL`（席位榜），按 `TRADE_DATE` 过滤、`pageSize=500` 分页。东财的 `EXPLAIN`「成功率」与 `D1/D5/D10` 上榜后涨幅属统计性预测字段，只存库不展示。同票多上榜理由去重保留净买额绝对值最大的一条；连续三日榜金额为三日累计，不与单日榜混排。**热门股** = `hot_stock` 四源任一在榜 ∪ 当日涨停池 ∪ 炸板池，热度分 = 来源数 + 连板加成（≥2 板 +1）。
 - **明日看点（LLM）**：输入只有规则层指标与日报摘要（不联网、不调工具），走 `chatJson` 通道链，报文落 `catalyst_llm_log`（`stage=report_outlook`）。输出每条带 `structure`（延续/分化/减弱/待观察）+ 明日验证条件 + 证伪条件；代码核验禁词、主题与观察对象必须在输入内、证据数字必须能在输入中找到（完整数值集合比对，不能用子串匹配），违规重写一次仍不过则丢弃；有效条目 <2 用规则版兜底，日报不因 LLM 失败而不发。思考型模型的 reasoning 计入输出额度，`maxTokens` 需给到 8192。
 - **表**：`daily_report`（每交易日一行，payload 含 report / outlook / indicators，`pushed_at` 记录推送状态）、`lhb_billboard`、`lhb_seat`（当日全量明细，upsert 幂等）。`DB_TABLES` 若收紧白名单需加入这三张。
@@ -219,7 +261,8 @@ duanxianxia 的 token 是 JWT，签发后 **3 天过期**，且每次登录生�
 
 - **分时**：`GET /api/intraday/stock/:code`，上游是东方财富 `trends2/get`，**必须带 `iscr=1`**，否则只有 09:30 之后的连续竞价。带上后 09:15-09:25 共 11 个竞价虚拟撮合点（成交量为 0、均价锚在昨收），09:26 那一点带 9:25 的撮合成交量，09:27-09:30 是无成交占位点，09:31 起进入连续竞价。接口按时间给点打 `auction` 标记并返回 `auctionEnd`，前端据此画竞价区背景、在竞价段断开均价线，竞价点的 tooltip 不显示成交量。
 - **5日分时**：`GET /api/intraday/stock/:code?days=5`（days 1-5，默认 1）。ndays>1 必须走 `push2his` 域名（push2 无论 ndays 都只回当日）；上游多日不含竞价段（含当日），每天 09:30-15:00 首尾相接；响应 `days` 字段用日线收盘回填逐日昨收，前端据此按日着色成交量、画日界虚线。
-- **日线**：`GET /api/kline/:code?days=120&adjust=raw`，ECharts 蜡烛图 + 成交量 + MA5/MA10；MySQL 无该代码时回退东方财富日线，回退响应同样带 `latest`。
+- **日线**：`GET /api/kline/:code?days=300&adjust=raw`（后端 `MAX_DAYS=300`，前端 `KLINE_DAYS` 拉满），ECharts 蜡烛图 + 成交量 + MA5；MySQL 无该代码时回退东方财富日线，回退响应同样带 `latest`。
+- **日线可拖动回看更早的 K 线（2026-12-20）**：一次载入 300 根（约两年半），配合 `dataZoom` 左右拖动——滑块（`type:'slider'`）提供可拖的窗口，`type:'inside'` 支持直接在图上拖拽，两者联动同一时间轴；默认只展开末 40%（约 120 根）保持可读密度，拖动即可一路回看更早或更晚的 K 线。**滑块高度/底边距用 echarts SSR 出图实测**（`height:22, bottom:8`）：滑块日期标签会垂到轨道下方，留不够会被画布底边裁掉（`15/2` 时标签超出画布 4.5px）。**交易时段每 30 秒重绘一次，重绘时从 `chart.getOption().dataZoom` 读回用户拖动后的窗口位置**，否则每次刷新都会把窗口弹回末 40%、拖动白做。
 
 默认用 `raw` 口径：排查发现 `hfq` 在 2026-10-19、2026-10-21 两天的复权比例异常（常态约 5.732，这两天为 4.215 / 3.876），`raw` 序列连续。这两天的成交量也比前后低两个数量级，属数据源自身的待修问题。
 

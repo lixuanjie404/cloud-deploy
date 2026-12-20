@@ -11,6 +11,8 @@
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'
 const REFERER = 'https://quote.eastmoney.com/'
 const ZT_TOKEN = '7eea3edcaed734bea9cbfc24409ed989'
+// 短线侠业务接口上游。原 duanxianxia.cn 已全域 403（连根路径都被拦），迁移至 api.duanxianxia.com
+const DXX_API = 'https://api.duanxianxia.com/api'
 
 export const HEADERS = { 'User-Agent': UA, Referer: REFERER }
 
@@ -98,6 +100,124 @@ export async function fetchDaily(secid, opt = {}) {
     }
   }
   console.log('[eastmoney] 取数失败', secid, lastErr && lastErr.message)
+  return null
+}
+
+/**
+ * 分钟 K 线的行解析：c[0] 形如「2026-12-18 09:35」，需拆出日期与时刻。
+ * 日线（klt=101）的 c[0] 只有日期，不能用这个解析，故与 parseKlines 分开。
+ */
+export function parseMinuteKlines(rows) {
+  return rows.map(function (row) {
+    const c = String(row).split(',')
+    const stamp = c[0].trim()
+    const space = stamp.indexOf(' ')
+    const date = space >= 0 ? stamp.slice(0, space) : stamp
+    const time = space >= 0 ? stamp.slice(space + 1) : ''
+    return {
+      date,
+      time,
+      open: Number(c[1]),
+      close: Number(c[2]),
+      high: Number(c[3]),
+      low: Number(c[4]),
+      volume: Number(c[5]),
+      amount: Number(c[6]),
+    }
+  }).filter(function (b) { return b.time && b.close > 0 })
+}
+
+/**
+ * 拉取分钟级 K 线（klt=1/5/15/30…），字段与日线一致（f57 为成交额）。
+ *
+ * 历史深度实测：**klt=1 只回最近 1 个交易日**（lmt 给多大都只 240 根）；
+ * klt=5 可回约 31 个交易日。量能形态剖面因此用 5 分钟线，开市首几分钟另走分时接口。
+ * @param {string} secid 东财 secid
+ * @param {object} opt { klt, limit, attempts, timeout }
+ * @returns {Promise<Array<{date,time,open,close,high,low,volume,amount}>|null>}
+ */
+export async function fetchMinuteKlines(secid, opt = {}) {
+  const klt = opt.klt || 5
+  const limit = opt.limit || 5000
+  const attempts = opt.attempts || 3
+  const timeout = opt.timeout || 15000
+  const target =
+    'https://push2his.eastmoney.com/api/qt/stock/kline/get' +
+    '?secid=' + encodeURIComponent(secid) +
+    '&fields1=f1,f2,f3,f4,f5,f6' +
+    '&fields2=f51,f52,f53,f54,f55,f56,f57' +
+    '&klt=' + klt + '&fqt=0' +
+    '&end=20500101&lmt=' + limit
+
+  let lastErr = null
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let res
+    try {
+      res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(timeout) })
+      if (!res.ok) { lastErr = new Error('HTTP ' + res.status); continue }
+      const payload = await res.json()
+      const data = payload && payload.data
+      const bars = parseMinuteKlines((data && data.klines) || [])
+      if (bars.length) return bars
+      lastErr = new Error('空数据')
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  console.log('[eastmoney] 分钟线取数失败', secid, 'klt=' + klt, lastErr && lastErr.message)
+  return null
+}
+
+/**
+ * 拉取最近 ndays 个交易日的分时（1 分钟，含当日，不含集合竞价：iscr=0）。
+ *
+ * 实测 **ndays 上限为 5**，给 10/20/30/60 一律返回空。开市首几分钟（09:30-09:34）
+ * 的形态剖面只能靠这 5 天，故中位数样本少、区间宽，页面需如实标注。
+ * @param {string} secid 东财 secid
+ * @param {object} opt { ndays, attempts, timeout }
+ * @returns {Promise<Array<{date,time,amount}>|null>}
+ */
+export async function fetchTrendsDays(secid, opt = {}) {
+  const ndays = Math.min(5, opt.ndays || 5)
+  const attempts = opt.attempts || 3
+  const timeout = opt.timeout || 15000
+  const target =
+    'https://push2his.eastmoney.com/api/qt/stock/trends2/get' +
+    '?secid=' + encodeURIComponent(secid) +
+    '&fields1=f1,f2,f3,f4,f5,f6,f7,f8' +
+    '&fields2=f51,f52,f53,f54,f55,f56,f57,f58' +
+    '&ndays=' + ndays + '&iscr=0'
+
+  let lastErr = null
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let res
+    try {
+      res = await fetch(target, { headers: HEADERS, signal: AbortSignal.timeout(timeout) })
+      if (!res.ok) { lastErr = new Error('HTTP ' + res.status); continue }
+      const payload = await res.json()
+      const rows = (payload && payload.data && payload.data.trends) || []
+      const points = []
+      for (const row of rows) {
+        const c = String(row).split(',')
+        if (c.length < 7) continue
+        const stamp = c[0].trim()
+        const space = stamp.indexOf(' ')
+        if (space < 0) continue
+        const amount = Number(c[6])
+        if (!Number.isFinite(amount)) continue
+        points.push({
+          date: stamp.slice(0, space),
+          time: stamp.slice(space + 1, space + 6),
+          amount,
+        })
+      }
+      if (points.length) return points
+      lastErr = new Error('空数据')
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  console.log('[eastmoney] 分时多日取数失败', secid, 'ndays=' + ndays, lastErr && lastErr.message)
   return null
 }
 
@@ -417,13 +537,13 @@ export async function fetchFinancing(date) {
 
 /**
  * duanxianxia 实时情绪指标（qxlive）
- * POST https://duanxianxia.cn/api/getLiveByStrong，取 qxlive.series：
+ * POST api.duanxianxia.com/api/getLiveByStrong，取 qxlive.series：
  *   ZT 涨停家数 / PB 封板率 / ZTBX 昨涨停表现 / LBBX 昨连板表现 / LBGD 连板高度等
  * @returns {Promise<object|null>} series 对象；失败返回 null
  */
 export async function fetchLive() {
   try {
-    const res = await fetch('https://duanxianxia.cn/api/getLiveByStrong', {
+    const res = await fetch(DXX_API + '/getLiveByStrong', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
       body: 'platetype=&platelist=',
@@ -531,14 +651,14 @@ export async function fetchMarketBreadth() {
 
 /**
  * 今日市场快照（与 workers/stock/market.html 同源同口径）
- * POST duanxianxia.cn/api/getLiveByStrong，取 qxlive.series（11 指标序列）与 plates（爆发板块）。
+ * POST api.duanxianxia.com/api/getLiveByStrong，取 qxlive.series（11 指标序列）与 plates（爆发板块）。
  * 该接口有日限额（403）：调用方须降级，不得重试轰炸。
  * @param {'strong'|'money'} platetype 板块强度 / 主力流入
  * @returns {Promise<{ok:boolean, series:object|null, plates:object|null, error:string}>}
  */
 export async function fetchLiveSnapshot(platetype = 'strong') {
   try {
-    const res = await fetch('https://duanxianxia.cn/api/getLiveByStrong', {
+    const res = await fetch(DXX_API + '/getLiveByStrong', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
       body: 'platetype=' + encodeURIComponent(platetype) + '&platelist=',
@@ -581,7 +701,7 @@ export async function fetchKaipanStockRows(plateCode, limit = 5) {
   // 接口偶发返回空（页面也重试 2 次），空结果重试
   for (let attempt = 0; attempt < 3 && !html; attempt++) {
     try {
-      const res = await fetch('https://duanxianxia.cn/api/getWebKaipanStock', {
+      const res = await fetch(DXX_API + '/getWebKaipanStock', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
         body: 'plateCode=' + encodeURIComponent(plateCode),

@@ -174,14 +174,14 @@ test('LLM 失败时回落规则路径，不抛错', async () => {
     const { route: result, messageType } = await routeAndClassify(REGRESSION_CASE, unitEnv(), {})
     assert.equal(result.source, 'rules-fallback')
     assert.equal(result.primary_type, 'L1_产业政策')
-    assert.equal(messageType.type, '其他')
+    assert.equal(messageType.type, '消息早报')
     assert.equal(messageType.source, 'fallback')
   } finally {
     globalThis.fetch = originalFetch
   }
 })
 
-test('路由提示词覆盖必检字段与层级优先级，并带上八类消息类型', () => {
+test('路由提示词覆盖必检字段与层级优先级，并带上五类消息类型', () => {
   const text = buildTriageMessages(REGRESSION_CASE, scanPolicyAnchors(REGRESSION_CASE)).map((m) => m.content).join('\n')
   for (const field of ['policy_anchor', 'theme', 'recommendation', 'transmission_chain', 'policy_weight', 'route_note', 'primary_type', 'secondary_types', 'message_type']) {
     assert.ok(text.includes(field), field)
@@ -211,14 +211,14 @@ test('流水线第 0 步一次调用同时产出路由与消息类型', async ()
     if (user.includes('规则扫描到的锚点候选') || user.includes('规则扫描未发现锚点候选')) {
       triageCalls++
       return reply({
-        primary_type: 'L1_产业政策',
+        primary_type: 'L1_宏观政策',
         secondary_types: [],
         policy_anchor: [],
         theme: '电网',
         transmission_chain: '政策→电网投资→特高压/配网→个股',
         confidence: 0.9,
         route_note: '命中政策锚点',
-        message_type: '宏观策略',
+        message_type: '政策',
         message_type_reason: '政策',
         message_type_confidence: 0.9,
       })
@@ -241,8 +241,8 @@ test('流水线第 0 步一次调用同时产出路由与消息类型', async ()
     assert.equal(triageCalls, 1)
     assert.ok(events.some((e) => e.type === 'step' && e.key === 'route'))
     assert.ok(!events.some((e) => e.type === 'step' && e.key === 'msgtype'))
-    assert.equal(data.messageType.type, '宏观策略')
-    assert.equal(data.route.primary_type, 'L1_产业政策')
+    assert.equal(data.messageType.type, '政策')
+    assert.equal(data.route.primary_type, 'L1_宏观政策')
     assert.ok(data.route.secondary_types.includes('L2_行业主题'))
     assert.ok(data.route.secondary_types.includes('L4_研报推荐'))
     for (const anchor of ['中央经济工作会议', '六张网', '十五五', '4万亿']) assert.ok(data.route.policy_anchor.includes(anchor), anchor)

@@ -18,7 +18,7 @@ const fixture = JSON.parse(await readFile(new URL('./fixtures/analysis-baseline.
 function sampleResult(overrides = {}) {
   return {
     schemaVersion: 2,
-    event: { type: '政策管制', summary: '测试事件', entities: ['测试'] },
+    event: { type: '政策', summary: '测试事件', entities: ['测试'] },
     theme: '半导体国产替代',
     conclusion: '出口管制升级利好国产替代链',
     logicLayer: { narrative: '管制升级推动国产替代[H]', capital: '资金低位吸筹[T]' },
@@ -153,7 +153,7 @@ test('核心标的缺失方向预判时归一化为中性 5 日窗口', async ()
 
 test('质量指标能识别错误分类、遗漏标的和伪造来源', () => {
   const bad = sampleResult({
-    event: { type: '产业供需' },
+    event: { type: '产业进度' },
     mentionedStocks: [],
     sourceLegend: [],
   })
@@ -175,12 +175,12 @@ test('正确样本通过结构校验并获得高质量分数', () => {
 
 test('无方向标注的用例不虚增方向分，畸形结果评估不报错', () => {
   const item = fixture.cases[4]
-  const report = evaluateAnalysisResult(item, sampleResult({ event: { type: '其他事件' }, mentionedStocks: [] }))
+  const report = evaluateAnalysisResult(item, sampleResult({ event: { type: '未分类' }, mentionedStocks: [] }))
   assert.equal(report.metrics.directionAccuracy, null)
   assert.equal(Number.isFinite(report.score), true)
   assert.equal(validateAnalysisResult(null).valid, false)
   assert.equal(evaluateAnalysisResult(item, null).metrics.schemaValid, 0)
-  const missingBoard = evaluateAnalysisResult(fixture.cases[1], sampleResult({ event: { type: '产业供需' }, mentionedStocks: [{ code: '600309' }] }))
+  const missingBoard = evaluateAnalysisResult(fixture.cases[1], sampleResult({ event: { type: '产业进度' }, mentionedStocks: [{ code: '600309' }] }))
   assert.equal(missingBoard.metrics.directionAccuracy, 0)
 })
 
@@ -989,8 +989,10 @@ test('Groq gpt-oss 无工具收尾轮强行调工具被 400 时，放开工具�
       tools, isValid: boardsOk, onTool: (name) => observed.push(name),
     })
     assert.equal(requests.length, 5)
-    assert.equal(requests[2].tools, undefined)          // 收尾轮本应无工具
+    assert.ok(Array.isArray(requests[2].tools))         // 收尾轮保留 tools
+    assert.equal(requests[2].tool_choice, 'none')       // 但 tool_choice=none 禁止调用
     assert.ok(Array.isArray(requests[3].tools))         // 400 后本轮放开工具重试
+    assert.equal(requests[3].tool_choice, 'auto')
     assert.deepEqual(observed, ['search_web', 'search_web', 'search_web'])
     assert.deepEqual(out.parsed, { boards: [] })
   } finally {
@@ -998,7 +1000,7 @@ test('Groq gpt-oss 无工具收尾轮强行调工具被 400 时，放开工具�
   }
 })
 
-test('收尾轮（无工具）仍调工具时，追加纠正提示强制输出最终 JSON', async () => {
+test('收尾轮以 tool_choice=none 禁止工具，模型仍返回 tool_calls 时继续纠正输出最终 JSON', async () => {
   resetLedger()
   const originalFetch = globalThis.fetch
   const requests = []
@@ -1023,11 +1025,13 @@ test('收尾轮（无工具）仍调工具时，追加纠正提示强制输出�
       SEARCH_PROVIDER: 'none',
     })
     const out = await chatWithTools([{ role: 'user', content: 'test' }], env, { tools, maxRounds: 1, isValid: boardsOk })
-    // round0 带工具调用 → 执行 → round1 收尾轮（无工具）仍返回 tool_calls → 纠正重试 → 合法 JSON
+    // round0 带工具调用 → 执行 → round1 收尾轮 tool_choice=none 仍返回 tool_calls → 纠正重试 → 合法 JSON
     assert.equal(requests.length, 3)
     assert.ok(Array.isArray(requests[0].tools))
-    assert.equal(requests[1].tools, undefined)
-    assert.equal(requests[2].tools, undefined)
+    assert.ok(Array.isArray(requests[1].tools))
+    assert.equal(requests[1].tool_choice, 'none')
+    assert.ok(Array.isArray(requests[2].tools))
+    assert.equal(requests[2].tool_choice, 'none')
     assert.match(requests[1].messages.at(-1).content, /工具调用轮次已用尽/)
     assert.match(requests[2].messages.at(-1).content, /不能再调用任何工具/)
     assert.deepEqual(out.parsed, { boards: [] })
@@ -1069,8 +1073,53 @@ test('收尾轮纠正后仍调工具时直接失败，不从第 0 轮重跑整�
     // 仅 round0(工具) + round1(收尾) + round2(纠正)，不再 attempt 从头重跑
     assert.equal(requests.length, 3)
     assert.ok(Array.isArray(requests[0].tools))
-    assert.equal(requests[1].tools, undefined)
-    assert.equal(requests[2].tools, undefined)
+    assert.ok(Array.isArray(requests[1].tools))
+    assert.equal(requests[1].tool_choice, 'none')
+    assert.ok(Array.isArray(requests[2].tools))
+    assert.equal(requests[2].tool_choice, 'none')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('通道不支持 tool_choice=none 时，收尾轮回退为不带 tools 并输出最终 JSON', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) {
+      return Response.json({
+        model: 'test-model',
+        choices: [{
+          finish_reason: 'tool_calls',
+          message: {
+            role: 'assistant', content: '',
+            tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_web', arguments: '{"query":"test"}' } }],
+          },
+        }],
+      })
+    }
+    if (requests.length === 2) {
+      return Response.json({ error: { message: "tool_choice 'none' is not supported", type: 'invalid_request_error' } }, { status: 400 })
+    }
+    return Response.json({ model: 'test-model', choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }] })
+  }
+  try {
+    const env = groqTestEnv({
+      LLM_CHAIN: 'openrouter',
+      LLM_OPENROUTER_BASE: 'https://unit.test/v1',
+      LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+      LLM_OPENROUTER_MODELS: 'test-model',
+      SEARCH_PROVIDER: 'none',
+    })
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, { tools, maxRounds: 1, isValid: boardsOk })
+    assert.equal(requests.length, 3)
+    assert.ok(Array.isArray(requests[0].tools))
+    assert.equal(requests[1].tool_choice, 'none')          // 先试 tool_choice=none
+    assert.equal(requests[2].tools, undefined)              // 400 后回退为无工具
+    assert.deepEqual(out.parsed, { boards: [] })
   } finally {
     globalThis.fetch = originalFetch
   }

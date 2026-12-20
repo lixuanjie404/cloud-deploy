@@ -96,7 +96,8 @@ export function matchRoute(path, method) {
 }
 
 export const PROXY_PREFIX = '/api/'
-export const PROXY_TARGET = 'https://duanxianxia.cn'
+// 上游已由 duanxianxia.cn 迁移到 api.duanxianxia.com（.cn 全域 403，含根路径）
+export const PROXY_TARGET = 'https://api.duanxianxia.com'
 
 /** 未命中路由时：/api/ 前缀转发到上游，其余 404 */
 export async function proxyFallback(c) {

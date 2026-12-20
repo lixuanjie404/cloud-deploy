@@ -7,24 +7,41 @@
   html, body { margin: 0; padding: 0; height: 100%; background: transparent; }
   body {
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-    color: #5c6660;
+    color: var(--text, #5c6660);
+    /* 色板：今日 / 昨日是同一色相的相邻两档（ordinal），昨日取浅档、今日取深档；
+       深浅两档与所在底色的对比度、色盲可分辨性均已按校验脚本逐档确认。
+       脚本只按角色读取这些变量，明暗两套在此一处切换 */
+    --text: #5c6660;
+    --grid: #e6e9e4;
+    --series-prev: #ef9b92;
+    --series-today: #d2453a;
+    --area-today: rgba(210, 69, 58, 0.08);
+    --delta-up: #c0392b;
+    --delta-down: #177a50;
   }
-  body.dark { color: #9aa3a0; }
+  body.dark {
+    --text: #9aa3a0;
+    --grid: #343a36;
+    --series-prev: #a8635a;
+    --series-today: #ec6a55;
+    --area-today: rgba(236, 106, 85, 0.10);
+    --delta-up: #f0705a;
+    --delta-down: #5aa57a;
+  }
   #wrap { height: 100%; box-sizing: border-box; padding: 6px 8px 2px; display: flex; flex-direction: column; }
-  #sum { display: flex; gap: 14px; font-size: 12px; white-space: nowrap; overflow: hidden; }
-  #sum b { font-weight: 600; color: #d2453a; font-variant-numeric: tabular-nums; }
-  body.dark #sum b { color: #ff7a63; }
+  #sum { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11px; white-space: nowrap; }
+  #sum em { font-style: normal; color: var(--text); }
+  #sum b { font-weight: 600; color: var(--series-today); font-variant-numeric: tabular-nums; }
   #chart { flex: 1; min-height: 0; }
-  #err { font-size: 12px; color: #d2453a; padding-top: 6px; display: none; }
-  body.dark #err { color: #ff9a86; }
+  #err { font-size: 12px; color: var(--delta-up); padding-top: 6px; display: none; }
 </style>
 </head>
 <body>
   <div id="wrap">
     <div id="sum">
-      <span>今日累计 <b id="today">--</b> 亿</span>
-      <span>昨日全天 <b id="prev">--</b> 亿</span>
-      <span>预测 <b id="forecast">--</b> 亿</span>
+      <span><em id="labToday">今日累计</em> <b id="today">--</b> 亿</span>
+      <span><em id="labPrev">昨日同期</em> <b id="prev">--</b> 亿</span>
+      <span>预测全天 <b id="forecast">--</b> 亿</span>
     </div>
     <div id="chart"></div>
     <div id="err"></div>
@@ -32,18 +49,65 @@
 
 <script>
 (function () {
-  var dark = new URLSearchParams(location.search).get('theme') === 'dark'
+  const dark = new URLSearchParams(location.search).get('theme') === 'dark'
   if (dark) document.body.classList.add('dark')
 
-  var chart = null
-  var timer = null
+  let chart = null
+  let timer = null
+
+  // 30 秒轮询：开盘头几分钟量能变化快、预测比率跨度大（09:30 约 110 倍），
+  // 间隔太长会让预测值明显滞后于当前时刻，故收紧到 30 秒
+  const POLL_MS = 30000
 
   function fmt(v) {
     return v == null || !isFinite(v) ? '--' : Number(v).toFixed(1)
   }
 
+  // 较昨日增幅（%）：基准为 0 或缺失时无意义，返回 null 交给调用方降级
+  function pct(cur, base) {
+    if (cur == null || base == null || !isFinite(cur) || !isFinite(base) || base <= 0) return null
+    return ((cur - base) / base) * 100
+  }
+
+  function pad2(v) {
+    return String(v).padStart(2, '0')
+  }
+
+  // 统一按北京时间取「今天」：数据源（东财）按北京时间出日期，本机时区不同会在跨日瞬间对不上
+  function bjToday() {
+    const d = new Date(Date.now() + 8 * 3600 * 1000)
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate())
+  }
+
+  // 两个 YYYY-MM-DD 之间的日历日差，解析失败返回 null
+  function dayDiff(a, b) {
+    const pa = String(a).split('-')
+    const pb = String(b).split('-')
+    if (pa.length !== 3 || pb.length !== 3) return null
+    const ta = Date.UTC(Number(pa[0]), Number(pa[1]) - 1, Number(pa[2]))
+    const tb = Date.UTC(Number(pb[0]), Number(pb[1]) - 1, Number(pb[2]))
+    return Math.round((ta - tb) / 86400000)
+  }
+
+  function shortDate(dateStr) {
+    return String(dateStr).slice(5)
+  }
+
+  // 颜色只写在 CSS 变量里，这里按角色读取，避免脚本里再抄一份明暗两套色值
+  function themeColors() {
+    const cs = getComputedStyle(document.body)
+    const get = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback
+    return {
+      text: get('--text', '#7b857f'),
+      grid: get('--grid', '#e6e9e4'),
+      prev: get('--series-prev', '#ef9b92'),
+      today: get('--series-today', '#d2453a'),
+      area: get('--area-today', 'rgba(210,69,58,0.08)'),
+    }
+  }
+
   function showError(msg) {
-    var box = document.getElementById('err')
+    const box = document.getElementById('err')
     box.textContent = msg
     box.style.display = 'block'
   }
@@ -52,69 +116,118 @@
     document.getElementById('err').style.display = 'none'
   }
 
-  // 与个股分时同规则：时间轴固定全天，盘中尾部补空，不把半天数据拉满全图
+  // 与单只标的分时同规则：时间轴固定全天，半日数据尾部补空，不把半天数据拉满全图
   function padSessionAxis(times) {
-    var axis = times.slice()
+    const axis = times.slice()
     if (!axis.length) return axis
     function toMin(t) {
-      var p = String(t).split(':')
+      const p = String(t).split(':')
       return Number(p[0]) * 60 + Number(p[1])
     }
-    function fmt(v) {
+    function fmtMin(v) {
       return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0')
     }
-    var MORNING_END = 11 * 60 + 30
-    var AFTERNOON_START = 13 * 60 + 1
-    var CLOSE = 15 * 60
-    var cur = toMin(axis[axis.length - 1])
+    const MORNING_END = 11 * 60 + 30
+    const AFTERNOON_START = 13 * 60 + 1
+    const CLOSE = 15 * 60
+    const cur = toMin(axis[axis.length - 1])
     if (cur >= CLOSE) return axis
     if (cur < MORNING_END) {
-      for (var t = cur + 1; t <= MORNING_END; t += 1) axis.push(fmt(t))
+      for (let t = cur + 1; t <= MORNING_END; t += 1) axis.push(fmtMin(t))
     }
-    for (var t2 = Math.max(AFTERNOON_START, cur + 1); t2 <= CLOSE; t2 += 1) axis.push(fmt(t2))
+    for (let t2 = Math.max(AFTERNOON_START, cur + 1); t2 <= CLOSE; t2 += 1) axis.push(fmtMin(t2))
     return axis
   }
 
+  // 把昨日累计对齐到今日时间轴：取「不晚于该时刻」的最后一个已知值（前向填充），
+  // 两日点数不齐或今日尾部补空时都不会错位；昨日早于今日首点的部分为空
+  function alignPrev(prevDay, axis) {
+    if (!prevDay || !prevDay.cumulative || !prevDay.cumulative.length) return axis.map(() => null)
+    const times = prevDay.times || []
+    const cum = prevDay.cumulative
+    const out = []
+    let j = -1
+    for (let i = 0; i < axis.length; i += 1) {
+      while (j + 1 < times.length && times[j + 1] <= axis[i]) j += 1
+      out.push(j >= 0 ? cum[j] : null)
+    }
+    return out
+  }
+
   function render(data) {
-    var days = (data && data.days) || []
-    var today = days[days.length - 1]
-    if (!today || !today.cumulative || !today.cumulative.length) throw new Error('上游暂无分时数据')
+    const days = (data && data.days) || []
+    const day = days[days.length - 1]
+    if (!day || !day.cumulative || !day.cumulative.length) throw new Error('上游暂无分时数据')
 
-    var prev = null
-    var cum = today.cumulative
-    var n = cum.length
-    var lastCum = cum[n - 1]
-    var prevTotal = data.prevTotal != null ? Number(data.prevTotal) : null
-    var ratio = Math.min(1, n / 240)
-    var forecast = ratio > 0.05 ? lastCum / ratio : null
+    const cum = day.cumulative
+    const n = cum.length
+    const lastCum = cum[n - 1]
+    // 全天成交额预测由后端按「当前时刻的历史同刻比率」实时算好，这里只负责渲染：
+    // 页面每分钟轮询一次，每次都带新的预测值，9:30 算出的一万多亿会随行情推进自然回落
+    const fc = data.forecast && Number.isFinite(data.forecast.value) ? data.forecast : null
 
+    const axis = padSessionAxis(day.times)
+    const cumPadded = cum.concat(new Array(Math.max(0, axis.length - cum.length)).fill(null))
+    const prevPadded = alignPrev(data.prevDay, axis)
+
+    // 基准取「同一时刻」的值：数据最后一个真实点对应的基准，
+    // 不能用补齐到 15:00 的轴尾（那时基准已是全天，会把半天和全天混在一起）
+    const lastPrev = prevPadded[n - 1]
+
+    // 边界：周末/假期上游返回的是最近一个工作日的全天数据，这条曲线并非「今日」；
+    // 基准也只在隔一个日历日时才是「昨日」，否则一律按「前一工作日」标注，避免张冠李戴
+    const dataDate = day.date || ''
+    const prevDate = (data.prevDay && data.prevDay.date) || ''
+    const isToday = dataDate === bjToday()
+    const gap = dayDiff(dataDate, prevDate)
+    const isYesterday = isToday && gap === 1
+    const mainName = isToday ? '今日累计' : shortDate(dataDate) + ' 累计'
+    const prevName = isYesterday ? '昨日同期' : '前一工作日'
+    const deltaName = isYesterday ? '较昨日' : '较前一工作日'
+
+    document.getElementById('labToday').textContent = mainName
+    document.getElementById('labPrev').textContent = prevName
     document.getElementById('today').textContent = fmt(lastCum)
-    document.getElementById('prev').textContent = fmt(prevTotal)
-    document.getElementById('forecast').textContent = fmt(forecast)
+    document.getElementById('prev').textContent = fmt(lastPrev)
+    document.getElementById('forecast').textContent = fc ? fmt(fc.value) : '--'
 
-    var axis = padSessionAxis(today.times)
-    var cumPadded = cum.concat(new Array(Math.max(0, axis.length - cum.length)).fill(null))
-
-    var textColor = dark ? '#9aa3a0' : '#7b857f'
-    var axisColor = dark ? '#343a36' : '#e6e9e4'
+    const c = themeColors()
 
     chart = chart || echarts.init(document.getElementById('chart'))
     chart.setOption({
       animation: false,
       backgroundColor: 'transparent',
-      grid: { left: 6, right: 40, top: 10, bottom: 4, containLabel: true },
+      grid: { left: 6, right: 40, top: 22, bottom: 4, containLabel: true },
+      legend: {
+        top: 0,
+        left: 0,
+        itemWidth: 10,
+        itemHeight: 6,
+        itemGap: 8,
+        textStyle: { color: c.text, fontSize: 9 },
+        data: [prevName, mainName]
+      },
       tooltip: {
         trigger: 'axis',
         confine: true,
-        valueFormatter: function (v) { return v == null ? '-' : v + ' 亿' }
+        formatter: function (params) {
+          if (!params || !params.length) return ''
+          const idx = params[0].dataIndex
+          const rows = params.map(function (item) {
+            return item.marker + item.seriesName + '：' + (item.value == null ? '-' : item.value + ' 亿')
+          })
+          const g = pct(idx >= 0 ? cumPadded[idx] : null, idx >= 0 ? prevPadded[idx] : null)
+          if (g != null) rows.push(deltaName + '：' + (g > 0 ? '+' : '') + g.toFixed(1) + '%')
+          return params[0].axisValue + '<br/>' + rows.join('<br/>')
+        }
       },
       xAxis: {
         type: 'category',
         data: axis,
         boundaryGap: false,
-        axisLine: { lineStyle: { color: axisColor } },
+        axisLine: { lineStyle: { color: c.grid } },
         axisTick: { show: false },
-        axisLabel: { color: textColor, fontSize: 9, interval: function (index, value) {
+        axisLabel: { color: c.text, fontSize: 9, interval: function (index, value) {
           return ['09:30', '10:30', '11:30', '13:30', '14:30', '15:00'].indexOf(value) !== -1
         } },
         splitLine: { show: false }
@@ -125,24 +238,27 @@
         position: 'right',
         axisLine: { show: false },
         axisTick: { show: false },
-        splitLine: { lineStyle: { color: axisColor } },
-        axisLabel: { color: textColor, fontSize: 9 }
+        splitLine: { lineStyle: { color: c.grid } },
+        axisLabel: { color: c.text, fontSize: 9 }
       },
       series: [
         {
-          name: '今日累计',
+          name: prevName,
+          type: 'line',
+          data: prevPadded,
+          showSymbol: false,
+          // 浅色 + 虚线：既与今日区分，也给出不依赖颜色的第二识别通道
+          lineStyle: { width: 1.5, type: 'dashed', color: c.prev },
+          z: 2
+        },
+        {
+          name: mainName,
           type: 'line',
           data: cumPadded,
           showSymbol: false,
-          lineStyle: { width: 1.5, color: '#d2453a' },
-          areaStyle: { color: dark ? 'rgba(255,122,99,0.10)' : 'rgba(210,69,58,0.08)' },
-          markLine: prevTotal == null ? { data: [] } : {
-            symbol: 'none',
-            silent: true,
-            lineStyle: { type: 'dashed', width: 1, color: dark ? '#68716c' : '#b9c2bc' },
-            label: { formatter: '昨日全天 ' + fmt(prevTotal) + ' 亿', fontSize: 9, color: textColor, position: 'insideEndTop' },
-            data: [{ yAxis: prevTotal }]
-          }
+          lineStyle: { width: 2, color: c.today },
+          areaStyle: { color: c.area },
+          z: 3
         }
       ]
     }, true)
@@ -151,36 +267,46 @@
   }
 
   function load() {
-    fetch('/api/intraday/amount?code=sh000001&days=2', { cache: 'no-store' })
+    fetch('/api/intraday/amount', { cache: 'no-store' })
       .then(function (r) { return r.json() })
       .then(function (res) {
         if (!res.ok) throw new Error(res.error || '接口返回异常')
         render(res)
       })
-      .catch(function (err) { showError('量能加载失败：' + err.message) })
+      .catch(function (err) {
+        // 非工作日上游可能直接无分时数据，给出可理解的提示而不是笼统的加载失败
+        showError(err && err.message === '上游暂无分时数据'
+          ? '当前无分时量能（今日可能非工作日）'
+          : '量能加载失败：' + err.message)
+      })
   }
 
   function start() {
     load()
     clearInterval(timer)
-    timer = setInterval(load, 60000)
+    timer = setInterval(load, POLL_MS)
     window.addEventListener('resize', function () { if (chart) chart.resize() })
   }
 
   if (window.echarts) {
     start()
   } else {
-    var s = document.createElement('script')
-    s.src = 'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js'
-    s.onload = start
-    s.onerror = function () {
-      var t = document.createElement('script')
-      t.src = 'https://duanxianxia.cn/static/js/echarts.min.js'
-      t.onload = start
-      t.onerror = function () { showError('图表库加载失败，请检查网络') }
-      document.head.appendChild(t)
+    // 图表库走公共 CDN，两级镜像依次回退；不引用任何业务站点托管的静态资源
+    const SOURCES = [
+      'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js',
+      'https://unpkg.com/echarts@5.5.1/dist/echarts.min.js'
+    ]
+    function loadEcharts(i) {
+      const s = document.createElement('script')
+      s.src = SOURCES[i]
+      s.onload = start
+      s.onerror = function () {
+        if (i + 1 < SOURCES.length) loadEcharts(i + 1)
+        else showError('图表库加载失败，请检查网络')
+      }
+      document.head.appendChild(s)
     }
-    document.head.appendChild(s)
+    loadEcharts(0)
   }
 })()
 </script>

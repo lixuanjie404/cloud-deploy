@@ -188,7 +188,7 @@ export function buildReport(c, date, opt = {}) {
   const marketSnapshot = {
     ok: !!snap.ok,
     error: snap.error || '',
-    source: 'duanxianxia.cn',
+    source: 'duanxianxia.com',
     topPlateName: snap.topPlateName || '',
     strong: snap.strong && snap.strong.ok ? snap.strong : null,
     money: snap.money && snap.money.ok ? snap.money : null,

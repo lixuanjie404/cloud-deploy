@@ -17,6 +17,7 @@ const CREATE_SQL =
   'task_id VARCHAR(36) NULL,' +
   'session_id VARCHAR(36) NULL,' +
   'event_key VARCHAR(96) NULL,' +
+  'event_title VARCHAR(200) NULL,' +
   'stage VARCHAR(64) NULL,' +
   'channel_index SMALLINT NOT NULL DEFAULT 0,' +
   'attempt SMALLINT NOT NULL DEFAULT 0,' +
@@ -65,6 +66,11 @@ function ensureTable(conn) {
         if (!/duplicate column/i.test(String((err && err.message) || err))) throw err
       }
       try {
+        await conn.query('ALTER TABLE catalyst_llm_log ADD COLUMN event_title VARCHAR(200) NULL')
+      } catch (err) {
+        if (!/duplicate column/i.test(String((err && err.message) || err))) throw err
+      }
+      try {
         await conn.query('ALTER TABLE catalyst_llm_log ADD INDEX ix_llm_log_session (session_id, created_at)')
       } catch (err) {
         if (!/duplicate key name|already exists/i.test(String((err && err.message) || err))) throw err
@@ -92,7 +98,7 @@ async function withLogDb(env, fn) {
 /**
  * 写入一条 LLM 调用记录。
  * @param {object} env
- * @param {object} entry { taskId,sessionId,eventKey,stage,channelIndex,attempt,round,model,endpoint,status,httpStatus,finish,durationMs,usage,request,response,reasoning,error }
+ * @param {object} entry { taskId,sessionId,eventKey,eventTitle,stage,channelIndex,attempt,round,model,endpoint,status,httpStatus,finish,durationMs,usage,request,response,reasoning,error }
  * @returns {Promise<number|false>} 新记录 id（供预写后 update）；未配置数据库或写入失败返回 false
  */
 export async function insertLlmLog(env, entry) {
@@ -100,12 +106,13 @@ export async function insertLlmLog(env, entry) {
     return await withLogDb(env, async (conn) => {
       const usage = entry.usage || {}
       const [result] = await conn.query(
-        'INSERT INTO catalyst_llm_log (task_id, session_id, event_key, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, request, response, reasoning, error, created_at) ' +
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO catalyst_llm_log (task_id, session_id, event_key, event_title, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, request, response, reasoning, error, created_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           String(entry.taskId || '').slice(0, 36) || null,
           String(entry.sessionId || '').slice(0, 36) || null,
           String(entry.eventKey || '').slice(0, 96) || null,
+          String(entry.eventTitle || '').slice(0, 200) || null,
           String(entry.stage || '').slice(0, 64) || null,
           Number(entry.channelIndex) || 0,
           Number(entry.attempt) || 0,
@@ -181,6 +188,7 @@ function rowToLog(r) {
     taskId: r.task_id || '',
     sessionId: r.session_id || '',
     eventKey: r.event_key || '',
+    eventTitle: r.event_title || '',
     stage: r.stage || '',
     channelIndex: Number(r.channel_index) || 0,
     attempt: Number(r.attempt) || 0,
@@ -227,7 +235,7 @@ export async function listLlmLogs(env, options = {}) {
   params.push(limit + 1, offset)
   return withLogDb(env, async (conn) => {
     const [rows] = await conn.query(
-      'SELECT id, task_id, session_id, event_key, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, error, created_at, ' +
+      'SELECT id, task_id, session_id, event_key, event_title, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, error, created_at, ' +
       'CHAR_LENGTH(request) AS request_chars, CHAR_LENGTH(response) AS response_chars ' +
       'FROM catalyst_llm_log' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
       params,

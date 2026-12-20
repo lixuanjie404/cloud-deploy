@@ -5,7 +5,7 @@
  * 层级优先级 L1 政策 > L2 行业 > L3 公司 > L4 观点；硬规则：policy_anchor 非空时主类型只能是 L1，
  * 主题与标的只能作为次类型与传导链。锚点按「结构类」扫描（会议 / 规划 / 专有提法 / 量级信号 / 部委主体），
  * 命中 ≥ MIN_ANCHOR_CLASSES 类才算存在锚点——判定靠顺序与层级，不靠堆关键词。
- * 同一轮输出还带 message_type（八类，见 msgtype.mjs），宏观策略据此走七步分支。
+ * 同一轮输出还带 message_type（五类，见 msgtype.mjs）。路由判定为 L1_宏观政策时走七步分支。
  * 置信度低于 REVIEW_THRESHOLD 的结果只进人工复核队列，调用方不得直接入库。
  */
 import { chatJson } from './llm.mjs'
@@ -315,7 +315,7 @@ policy_anchor 是必检字段：只要消息里出现上述锚点原文，必须
 transmission_chain 用「→」连接，起点是政策或消息，终点是个股。`
 
 /**
- * 路由 + 消息类型合并提示词：同一条消息、同一轮推理同时给出层级路由与八类消息类型，
+ * 路由 + 消息类型合并提示词：同一条消息、同一轮推理同时给出层级路由与五类消息类型，
  * 不再为类型识别单独发一次请求。
  */
 export const TRIAGE_SYSTEM = `${ROUTE_RULES}

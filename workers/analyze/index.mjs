@@ -141,12 +141,15 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
     emit('tool', { name, at: Date.now() - t0, durationMs: meta.durationMs, error: out && out.error })
   }
   const tools = activeTools(env)
-  const maxRounds = Math.min(8, Math.max(1, Number(env.TOOLS_MAX_ROUNDS) || 2))
+  // 推理轮数不设上限（默认 Infinity），可通过 TOOLS_MAX_ROUNDS 显式设限
+  const configuredRounds = Number(env.TOOLS_MAX_ROUNDS)
+  const maxRounds = Number.isFinite(configuredRounds) && configuredRounds > 0 ? Math.floor(configuredRounds) : Infinity
   const toolNames = tools.map((t) => t.function.name)
   const legendArr = () => Array.from(sourceLegend.entries()).map(([ref, label]) => ({ ref, label }))
 
   // 0. 消息路由 + 类型识别（一次 LLM 调用）：先锚点、后主题、再落点；
-  // policy_anchor 非空时主类型锁定 L1，主题与标的只作次类型。宏观策略据此走七步分支。
+  // policy_anchor 非空时主类型锁定 L1，主题与标的只作次类型。
+  // 路由判定为 L1_宏观政策（利率/流动性/汇率等）时走宏观七步分支，其余走六段式催化推演。
   step('route', '消息路由与类型识别')
   const { route, messageType } = await routeAndClassify(event, env, {
     onEvent: observe,
@@ -159,7 +162,7 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   mark('消息路由：' + route.primary_type + ' · 类型：' + messageType.type, 'route')
   await check()
 
-  if (messageType.type === MACRO_TYPE) {
+  if (route.primary_type === 'L1_宏观政策') {
     const macro = await runMacroPipeline(event, env, {
       step, mark, check, onTool, onEvent: observe, providers, logContext, signal, deadline, tools,
       resume: resume && resume.macro,

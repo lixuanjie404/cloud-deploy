@@ -5,16 +5,17 @@
  *   GET /api/intraday/stock/:code   个股分时（现价/均价/昨收/分钟量）
  *                                  ?days=1-5 连续多日分时（默认 1；多日时逐日昨收见响应 days）
  *
- * 返回「沪深两市合计」的分时成交额（口径与原 duanxianxia 量能页一致：
- * 昨日量能 14421 亿 = 上证 6427.52 + 深证 7993.x）。单市数据不足以代表
- * 「量」，所以这里固定合并两个市场，不再支持单代码查询。
+ * 返回「沪深两市合计」的分时成交额（口径：昨日量能 14421 亿 = 上证 6427.52 + 深证 7993.x）。
+ * 单市数据不足以代表「量」，所以这里固定合并两个市场，不再支持单代码查询。
+ * 除当日累计曲线外，同时返回上一交易日的分时累计（prevDay），供页面画「昨日同期」对照曲线。
  *
  * 数据源：东方财富分时接口（Worker 侧转发，带 UA/Referer 与一次重试）；
- * 上一交易日全天成交额取自东方财富日线接口。
+ * 上一交易日全天成交额与上一交易日分时均取自东方财富（前者日线接口，后者 push2his 多日分时）。
  */
 
 import { createConnection } from 'mysql2/promise'
 import { connectionOptions } from './kline.js'
+import { getAmountProfile, forecastAt } from './forecast.js'
 
 const EM = 'https://push2.eastmoney.com/api/qt/stock/trends2/get'
 const EM_HIS = 'https://push2his.eastmoney.com/api/qt/stock/trends2/get'
@@ -141,6 +142,42 @@ async function fetchPrevDayTotal (secid, todayDate) {
   const amt = Number(cols[6])
   if (!Number.isFinite(amt) || cols[0] === todayDate) return null
   return { date: cols[0], total: Number((amt / 1e8).toFixed(2)) }
+}
+
+/**
+ * 上一交易日的分时累计，用于画「昨日同期」对照曲线。
+ * 多日分时只能在 push2his 拿到（push2 无论 ndays 都只回当日），故 ndays=2 取回最近两个交易日，
+ * 再按日期挑出最新且早于今日的那一天。
+ *
+ * 注意 todayDate 传的是**当日数据所属日期**（latestDate），不是浏览器当天的日历日期：
+ * 周末/假期上游返回的是最近一个交易日的全天数据，若按日历当天过滤，基准会挑到数据当天自己，
+ * 出现「今日与昨日完全重合、增幅恒为 0」的错误对照。
+ */
+async function fetchPrevDayIntraday (secid, todayDate) {
+  const target = EM_HIS +
+    '?secid=' + encodeURIComponent(secid) +
+    '&fields1=f1,f2,f3,f4,f5,f6,f7,f8' +
+    '&fields2=f51,f52,f53,f54,f55,f56,f57,f58' +
+    '&ndays=2&iscr=0'
+
+  const res = await fetchWithRetry(target, {
+    headers: {
+      'User-Agent': UA,
+      Referer: 'https://quote.eastmoney.com/',
+      Accept: 'application/json,text/plain,*/*',
+    },
+    cf: { cacheTtl: 300, cacheEverything: true },
+  })
+  if (!res.ok) throw new Error(`上游返回 ${res.status}`)
+
+  const payload = await res.json()
+  const rows = payload && payload.data && payload.data.trends
+  if (!Array.isArray(rows) || !rows.length) throw new Error('上游无分时数据')
+
+  // parseTrends 按日期升序返回，取最新且早于今日的一天
+  const days = parseTrends(rows)
+  const prior = days.filter((d) => d.date < todayDate)
+  return prior.length ? prior[prior.length - 1] : null
 }
 
 async function withMysql (env, fn) {
@@ -343,6 +380,45 @@ export async function handleIntradayRequest (request, env, url) {
     // 参照值取不到不影响主图
   }
 
+  // 昨日同期曲线：两市场各取上一交易日分时，按时间对齐后逐分钟求和
+  let prevDay = null
+  try {
+    const prevs = await Promise.all(MARKETS.map((m) => fetchPrevDayIntraday(m.secid, latestDate)))
+    const valid = prevs.filter((p) => p && p.cumulative && p.cumulative.length)
+    if (valid.length === MARKETS.length && valid.every((p) => p.date === valid[0].date)) {
+      const buckets = new Map()
+      valid.forEach((day) => {
+        day.times.forEach((time, i) => {
+          if (!buckets.has(time)) buckets.set(time, 0)
+          buckets.set(time, buckets.get(time) + day.minutes[i])
+        })
+      })
+
+      const prevTimes = [...buckets.keys()].sort()
+      let prevSum = 0
+      prevDay = {
+        date: valid[0].date,
+        times: prevTimes,
+        cumulative: prevTimes.map((t) => {
+          prevSum += buckets.get(t)
+          return Number(prevSum.toFixed(2))
+        }),
+      }
+    }
+  } catch {
+    // 昨日曲线取不到不影响今日主图，页面按无对照降级
+  }
+
+  // 全天成交额预测：按当前时刻的「历史同刻比率」实时推算。
+  // 剖面只依赖已收盘的历史日、按日期缓存，盘中每次只是一次乘法，随页面轮询实时重算。
+  let forecast = null
+  try {
+    const profile = await getAmountProfile()
+    forecast = forecastAt(profile, times[times.length - 1], cumulative[cumulative.length - 1])
+  } catch {
+    // 预测取不到不影响主图与昨日对照曲线
+  }
+
   return json(
     {
       ok: true,
@@ -351,6 +427,8 @@ export async function handleIntradayRequest (request, env, url) {
       updatedAt: new Date().toISOString(),
       prevTotal,
       prevDate,
+      prevDay,
+      forecast,
       days: [{ date: latestDate, times, minutes, cumulative }],
     },
     200,

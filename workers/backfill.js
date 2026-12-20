@@ -43,11 +43,16 @@ function inCooldown(code, adjust) {
  * 对比表内数据，得出需要补全的序列
  * @param {Map<string, Array>} tableData readDailyBarsBatch 的结果（key = dbCode|adjust）
  * @param {Array<{code,adjust}>} specs 逻辑代码（指数为 6 位码 + 'idx'）
- * @param {string} refDate 'YYYY-MM-DD' 参照最新交易日
+ * @param {string} [refDate] 参照最新交易日 'YYYY-MM-DD'。传了就用它，不传则回退表内各序列最新日的最大值。
+ *        **必须由调用方显式传入交易日**：表内最新日只反映「已经落表的那天」，交易日当天的日K在收盘前
+ *        尚未由 Cron 落表，此时表内最新日还是昨天，用它当参照不会标记任何序列为过期，当天的日K就永远拉不到，
+ *        因子会一直停在昨天的根上。调用方（feat.js）用指数日K判定出的交易日传入。
  * @param {number} minBars 因子所需最少根数
  * @returns {{missing:Array, stale:Array, refDate:string}}
  */
 export function diffBars(tableData, specs, refDate, minBars) {
+  // 未显式给定参照日时退回表内最新日（保持旧调用方的语义）
+  const effectiveRef = refDate || latestBarDate(tableData) || null
   const missing = []
   const stale = []
   for (const s of specs) {
@@ -55,11 +60,11 @@ export function diffBars(tableData, specs, refDate, minBars) {
     const bars = tableData.get(dbCodeOf(s.code, s.adjust) + '|' + s.adjust) || []
     if (bars.length < minBars) {
       missing.push({ code: s.code, adjust: s.adjust, secid: secidOf(s) })
-    } else if (refDate && bars[bars.length - 1].date < refDate) {
+    } else if (effectiveRef && bars[bars.length - 1].date < effectiveRef) {
       stale.push({ code: s.code, adjust: s.adjust, secid: secidOf(s), lastDate: bars[bars.length - 1].date })
     }
   }
-  return { missing, stale, refDate }
+  return { missing, stale, refDate: effectiveRef }
 }
 
 /** 表内各序列最新日期的最大值，作为“当前应到的交易日”参照 */
