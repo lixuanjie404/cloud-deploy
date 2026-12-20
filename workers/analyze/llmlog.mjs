@@ -11,13 +11,14 @@
 import { createConnection } from 'mysql2/promise'
 import { connectionOptions } from '../kline.js'
 
-const CREATE_SQL =
+export const CREATE_SQL =
   'CREATE TABLE IF NOT EXISTS catalyst_llm_log (' +
   'id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,' +
   'task_id VARCHAR(36) NULL,' +
   'session_id VARCHAR(36) NULL,' +
   'event_key VARCHAR(96) NULL,' +
   'event_title VARCHAR(200) NULL,' +
+  'session_name VARCHAR(120) NULL,' +
   'stage VARCHAR(64) NULL,' +
   'channel_index SMALLINT NOT NULL DEFAULT 0,' +
   'attempt SMALLINT NOT NULL DEFAULT 0,' +
@@ -38,6 +39,7 @@ const CREATE_SQL =
   'KEY ix_llm_log_event (event_key, created_at),' +
   'KEY ix_llm_log_task (task_id),' +
   'KEY ix_llm_log_session (session_id, created_at),' +
+  'KEY ix_llm_log_name (session_name),' +
   'KEY ix_llm_log_created (created_at)' +
   ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
 
@@ -70,8 +72,19 @@ function ensureTable(conn) {
       } catch (err) {
         if (!/duplicate column/i.test(String((err && err.message) || err))) throw err
       }
+      // 会话简称（logContext.name）：列表第一列直接展示，无需从请求体回读
+      try {
+        await conn.query('ALTER TABLE catalyst_llm_log ADD COLUMN session_name VARCHAR(120) NULL')
+      } catch (err) {
+        if (!/duplicate column/i.test(String((err && err.message) || err))) throw err
+      }
       try {
         await conn.query('ALTER TABLE catalyst_llm_log ADD INDEX ix_llm_log_session (session_id, created_at)')
+      } catch (err) {
+        if (!/duplicate key name|already exists/i.test(String((err && err.message) || err))) throw err
+      }
+      try {
+        await conn.query('ALTER TABLE catalyst_llm_log ADD INDEX ix_llm_log_name (session_name)')
       } catch (err) {
         if (!/duplicate key name|already exists/i.test(String((err && err.message) || err))) throw err
       }
@@ -98,7 +111,7 @@ async function withLogDb(env, fn) {
 /**
  * 写入一条 LLM 调用记录。
  * @param {object} env
- * @param {object} entry { taskId,sessionId,eventKey,eventTitle,stage,channelIndex,attempt,round,model,endpoint,status,httpStatus,finish,durationMs,usage,request,response,reasoning,error }
+ * @param {object} entry { taskId,sessionId,eventKey,eventTitle,sessionName,name,stage,channelIndex,attempt,round,model,endpoint,status,httpStatus,finish,durationMs,usage,request,response,reasoning,error }
  * @returns {Promise<number|false>} 新记录 id（供预写后 update）；未配置数据库或写入失败返回 false
  */
 export async function insertLlmLog(env, entry) {
@@ -106,13 +119,13 @@ export async function insertLlmLog(env, entry) {
     return await withLogDb(env, async (conn) => {
       const usage = entry.usage || {}
       const [result] = await conn.query(
-        'INSERT INTO catalyst_llm_log (task_id, session_id, event_key, event_title, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, request, response, reasoning, error, created_at) ' +
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        INSERT_SQL,
         [
           String(entry.taskId || '').slice(0, 36) || null,
           String(entry.sessionId || '').slice(0, 36) || null,
           String(entry.eventKey || '').slice(0, 96) || null,
           String(entry.eventTitle || '').slice(0, 200) || null,
+          resolveSessionName(entry),
           String(entry.stage || '').slice(0, 64) || null,
           Number(entry.channelIndex) || 0,
           Number(entry.attempt) || 0,
@@ -178,17 +191,42 @@ export async function updateLlmLog(env, id, patch) {
   }
 }
 
+export const INSERT_COLUMNS = [
+  'task_id', 'session_id', 'event_key', 'event_title', 'session_name', 'stage',
+  'channel_index', 'attempt', 'round', 'model', 'endpoint', 'status', 'http_status',
+  'finish', 'duration_ms', 'prompt_tokens', 'completion_tokens', 'request',
+  'response', 'reasoning', 'error', 'created_at',
+]
+// 占位符由列清单生成，加列时不必另改 VALUES，避免列数与占位符数不一致
+export const INSERT_SQL =
+  'INSERT INTO catalyst_llm_log (' + INSERT_COLUMNS.join(', ') + ') ' +
+  'VALUES (' + INSERT_COLUMNS.map(() => '?').join(', ') + ')'
+
+/** 会话简称的入库长度上限（与建表 VARCHAR(120) 一致） */
+export const SESSION_NAME_MAX = 120
+
+/** 从一条记录里取会话简称：优先 sessionName，为空时回退 name 简写，都没有返回 null */
+export function resolveSessionName(entry) {
+  const candidates = [entry && entry.sessionName, entry && entry.name]
+  for (const item of candidates) {
+    const text = String(item == null ? '' : item).trim().slice(0, SESSION_NAME_MAX)
+    if (text) return text
+  }
+  return null
+}
+
 function numOrNull(value) {
   return value == null ? null : Number(value)
 }
 
-function rowToLog(r) {
+export function rowToLog(r) {
   const out = {
     id: Number(r.id),
     taskId: r.task_id || '',
     sessionId: r.session_id || '',
     eventKey: r.event_key || '',
     eventTitle: r.event_title || '',
+    sessionName: r.session_name || '',
     stage: r.stage || '',
     channelIndex: Number(r.channel_index) || 0,
     attempt: Number(r.attempt) || 0,
@@ -228,14 +266,14 @@ export async function listLlmLogs(env, options = {}) {
   const q = String(options.q || '').trim()
   if (q) {
     const like = '%' + q.slice(0, 60) + '%'
-    where.push('(event_key LIKE ? OR task_id LIKE ? OR session_id LIKE ? OR model LIKE ?)')
-    params.push(like, like, like, like)
+    where.push('(event_key LIKE ? OR task_id LIKE ? OR session_id LIKE ? OR session_name LIKE ? OR model LIKE ?)')
+    params.push(like, like, like, like, like)
   }
   const clause = where.length ? ' WHERE ' + where.join(' AND ') : ''
   params.push(limit + 1, offset)
   return withLogDb(env, async (conn) => {
     const [rows] = await conn.query(
-      'SELECT id, task_id, session_id, event_key, event_title, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, error, created_at, ' +
+      'SELECT id, task_id, session_id, event_key, event_title, session_name, stage, channel_index, attempt, round, model, endpoint, status, http_status, finish, duration_ms, prompt_tokens, completion_tokens, error, created_at, ' +
       'CHAR_LENGTH(request) AS request_chars, CHAR_LENGTH(response) AS response_chars ' +
       'FROM catalyst_llm_log' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
       params,

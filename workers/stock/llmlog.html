@@ -85,7 +85,7 @@
       <option value="error">失败</option>
       <option value="pending">已发出（待响应）</option>
     </select>
-    <input id="q" type="text" placeholder="按事件 / 任务 / 会话 / 模型筛选">
+    <input id="q" type="text" placeholder="按会话简称 / 事件 / 任务 / 会话 / 模型筛选">
     <button type="button" id="refreshBtn">刷新</button>
     <span id="hint">左列选会话 → 中列选请求 → 右列看完整请求、响应与思考过程</span>
   </div>
@@ -189,10 +189,15 @@
     sessionListEl.innerHTML = grouped.order.map(function (sid) {
       var reqs = grouped.map[sid]
       var count = reqs.length
-      // 取该会话最早一条请求的 eventTitle 作为自动命名
+      // 会话简称优先（落库时的 logContext.sessionName），没有才回退到事件标题自动命名
       var name = ''
       for (var i = 0; i < reqs.length; i++) {
-        if (reqs[i].eventTitle) { name = reqs[i].eventTitle; break }
+        if (reqs[i].sessionName) { name = reqs[i].sessionName; break }
+      }
+      if (!name) {
+        for (var j = 0; j < reqs.length; j++) {
+          if (reqs[j].eventTitle) { name = reqs[j].eventTitle; break }
+        }
       }
       var nameLine = name
         ? '<div class="sess-name" title="' + esc(name) + '">' + esc(name.length > 28 ? name.slice(0, 28) + '…' : name) + '</div>'
@@ -265,6 +270,7 @@
     var meta = [
       ['时间', log.createdAt || '-'],
       ['阶段', stageLabel(log.stage)],
+      ['会话', log.sessionName || '-'],
       ['模型', log.model || '-'],
       ['状态', log.status + (log.httpStatus ? ' / HTTP ' + log.httpStatus : '') + (log.finish ? ' / ' + log.finish : '')],
       ['通道 / 尝试 / 轮', (log.channelIndex || 0) + ' / ' + (log.attempt || 0) + ' / ' + (log.round || 0)],
@@ -272,7 +278,7 @@
       ['Token', 'prompt ' + (log.promptTokens == null ? '-' : log.promptTokens) + ' / completion ' + (log.completionTokens == null ? '-' : log.completionTokens)],
       ['事件', log.eventKey || '-'],
       ['任务', log.taskId || '-'],
-      ['会话', log.sessionId || '-'],
+      ['会话ID', log.sessionId || '-'],
       ['端点', log.endpoint || '-'],
     ]
     var panes = {

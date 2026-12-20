@@ -127,7 +127,7 @@ export async function runOutlook(env, input, date) {
     deadline: Date.now() + timeoutMs,
     // 思考型模型（glm-5.3）的 reasoning 计入 completion，4096 会被思考占满导致 finish=length
     maxTokens: 8192,
-    logContext: { eventKey: 'report:' + date },
+    logContext: { eventKey: 'report:' + date, sessionName: '收盘日报 ' + String(date || '').slice(5) },
   }
   const meta = { stage: 'report_outlook' }
 

@@ -85,8 +85,14 @@ export async function runPipeline(event, env, providers, onCheck, onEvent, optio
   const { signal, deadline, resume, onCheckpoint } = options
   const key = eventKey(event)
   const trace = createAnalysisTrace(key)
-  // LLM 请求/响应落库时带上任务与事件标识
-  const logContext = { eventKey: key, taskId: options.taskId || '', sessionId: options.sessionId || options.taskId || '' }
+  // LLM 请求/响应落库时带上任务与事件标识；sessionName 是「模型请求记录」列表里的会话简称，
+  // 优先用调用方指定的 options.sessionName，否则取事件标题（截断到 60 字，长标题保持可读）
+  const logContext = {
+    eventKey: key,
+    taskId: options.taskId || '',
+    sessionId: options.sessionId || options.taskId || '',
+    sessionName: String(options.sessionName || (event && event.title) || '').trim().slice(0, 60) || undefined,
+  }
   trace.setObserver(onEvent)
   const observe = (type, payload) => {
     if (type === 'trace_llm') trace.llm(payload)
