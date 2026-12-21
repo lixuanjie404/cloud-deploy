@@ -34,17 +34,32 @@ export function confirmStatus(stock, ztMap, flowMap) {
  * @param {Map} flowMap 主力净额
  */
 export async function mapAndConfirm(boards, ztMap, flowMap, maxPerBoard = 3) {
+  // 板块列表拉取失败时会用 FALLBACK_BOARDS 兜底，其 code 为空串，无法拉成分股。
+  // 这类板块必须跳过并记日志：否则 fetchBoardStocks('') 会拼出 fs=b: 的无效请求，
+  // 上游返回空，候选标的静默变空、页面只显示"暂无符合条件的标的"，无法区分"拉取失败"与"确实无标的"。
+  const withCode = (boards || []).filter((b) => b && b.code)
+  const codeless = (boards || []).length - withCode.length
+  if (codeless > 0) {
+    console.warn('[mapping] 跳过 ' + codeless + ' 个无 code 的兜底板块，候选标的仅基于 ' + withCode.length + ' 个可拉取板块')
+  }
   // 并行拉取所有板块成分股（串行会让 8 个板块累积到上百秒）；限制最多 8 个板块
-  const limited = boards.slice(0, 8)
+  const limited = withCode.slice(0, 8)
   const groups = await Promise.all(limited.map(async (board) => {
     try {
       const stocks = await fetchBoardStocks(board.code)
+      // 只保留上涨的票。不设涨幅上限：涨停股（主板 10%、创业/科创 20%、北交所 30%）
+      // 必须保留，confirmStatus 依赖 ztMap 的连板/炸板信息把它们判为"已启动/已兑现"；
+      // 原先 chg < 9.5 会把涨停股全部排除，导致这两档状态恒不可达。
+      // 排序仍按涨幅升序，优先给出尚未大涨、处于启动早期的标的。
       return stocks
-        .filter((s) => s.chg > 0 && s.chg < 9.5)
+        .filter((s) => s.chg > 0)
         .sort((a, b) => a.chg - b.chg)
         .slice(0, maxPerBoard)
         .map((stock) => ({ ...stock, board: board.name, boardCode: board.code, ...confirmStatus(stock, ztMap, flowMap) }))
-    } catch { return [] }
+    } catch (err) {
+      console.warn('[mapping] 拉取板块成分股失败 board=' + board.code + ' ' + board.name + ': ' + (err && err.message))
+      return []
+    }
   }))
   const flat = groups.flat()
   const seen = new Set()
