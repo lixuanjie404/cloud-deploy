@@ -7,7 +7,7 @@
   <script src="https://code.jquery.com/jquery-2.0.0.min.js"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/layer/3.5.1/theme/default/layer.min.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/layer/3.5.1/layer.min.js"></script>
-  <script src="https://api.duanxianxia.com/static/js/echarts.min.js"></script>
+  <script src="https://duanxianxia.cn/static/js/echarts.min.js"></script>
   <style>
       :root {
           color-scheme: light;
@@ -1817,7 +1817,8 @@
       <p>按需保留一项轻量状态，避免工作区被过多信息打断。</p>
       <div class="progress-content is-empty" id="progressContent">
         <div class="iframe-wrap" id="amountFrame">
-          <!-- 量能图完全改用同源页面（东方财富分时源），已移除 duanxianxia 数据源 -->
+          <!-- 量能图走同源 /amount.html（数据经 GET /api/intraday/amount 代理东方财富分时接口）；
+               短线侠（duanxianxia.cn/web/amount）数据源已弃用 -->
           <iframe src="/amount.html" id="amount" name="amount" width="100%" height="280" title="量能图表"></iframe>
         </div>
         <div class="progress-chart is-hidden" id="advancersChart" aria-label="880005走势"></div>
@@ -1898,7 +1899,7 @@
             <strong>支线</strong>
             <small>浏览 / 归档</small>
           </div>
-          <div class="timeline-slot" tabindex="0" data-links="#/news.html|https://duanxianxia.com">
+          <div class="timeline-slot" tabindex="0" data-links="#/news.html|https://duanxianxia.cn/web/jjlive|https://wenda.tdx.com.cn/site/wenda/stock_index.html?message=去除st,去除北交所,成交额前100,量比,实际换手率|https://wenda.tdx.com.cn/site/wenda/page-user-center.html">
             <span class="timeline-dot"></span>
             <span class="timeline-label">早间工具</span>
             <span class="timeline-hint">展开入口</span>
@@ -1906,33 +1907,33 @@
               <strong>快速入口</strong>
               <div class="timeline-links">
                 <a href="#/news.html" id="news">快讯</a>
-                <a href="https://duanxianxia.com" class="jjlive-link">竞价数据</a>
+                <a href="https://duanxianxia.cn/web/jjlive" class="jjlive-link">竞价数据</a>
                 <a href="https://wenda.tdx.com.cn/site/wenda/stock_index.html?message=去除st,去除北交所,成交额前100,量比,实际换手率" target="_blank">问小达</a>
                 <a href="https://wenda.tdx.com.cn/site/wenda/page-user-center.html" target="_blank">问小达模板</a>
               </div>
             </div>
           </div>
-          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.com">
+          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.cn/web/fupan|https://data.10jqka.com.cn/market/longhu/">
             <span class="timeline-dot"></span>
             <span class="timeline-label">热点跟进</span>
             <span class="timeline-hint">展开入口</span>
             <div class="timeline-popover">
               <strong>快速入口</strong>
               <div class="timeline-links">
-                <a href="#https://duanxianxia.com" id="fupan">涨停分析</a>
+                <a href="#https://duanxianxia.cn/web/fupan" id="fupan">涨停分析</a>
                 <a href="https://data.10jqka.com.cn/market/longhu/" target="_blank">龙虎榜</a>
               </div>
             </div>
           </div>
-          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.com">
+          <div class="timeline-slot" tabindex="0" data-links="#https://duanxianxia.cn/web/fupangu/|https://duanxianxia.cn/lt">
             <span class="timeline-dot"></span>
             <span class="timeline-label">午间整理</span>
             <span class="timeline-hint">展开入口</span>
             <div class="timeline-popover">
               <strong>快速入口</strong>
               <div class="timeline-links">
-                <a href="#https://duanxianxia.com" id="lianban">复盘</a>
-                <a href="https://duanxianxia.com" target="_blank">龙头高度</a>
+                <a href="#https://duanxianxia.cn/web/fupangu/" id="lianban">复盘</a>
+                <a href="https://duanxianxia.cn/lt" target="_blank">龙头高度</a>
               </div>
             </div>
           </div>
@@ -1983,7 +1984,7 @@
           </div>
         </div>
         <div class="metric-actions" style="margin-top:2px">
-          <a class="quiet-link" href="https://duanxianxia.com" target="_blank" rel="noopener noreferrer" title="duanxianxia.com">数据源</a>
+          <a class="quiet-link" href="https://www.duanxianxia.cn" target="_blank" rel="noopener noreferrer" title="duanxianxia.cn">数据源</a>
         </div>
       </div>
     </section>
@@ -2342,82 +2343,35 @@
 
   function renderAdvancersChart(data) {
     latestAdvancersData = data
-    let series = data && data.qxlive && data.qxlive.series && data.qxlive.series.SZ
-    let axis = data && data.qxlive && data.qxlive.Aaxis
-    if (!Array.isArray(series)) {
-      advancersStatus.text('qxlive 数据暂不可用')
+    // 短线侠 getLiveByStrong 已弃用，880005 改走东方财富涨跌家数快照（/api/intraday/breadth）
+    if (!data || !data.ok) {
+      advancersStatus.text('涨跌家数快照不可用')
       return
     }
+    const up = Number(data.up) || 0
+    const down = Number(data.down) || 0
+    const flat = Number(data.flat) || 0
 
-    let values = series.map(function (value) {
-      if (value === '' || value === null || value === undefined || isNaN(Number(value))) return null
-      return Number(value)
-    })
-    let latestValue
-    for (let i = values.length - 1; i >= 0; i -= 1) {
-      if (values[i] !== null) {
-        latestValue = values[i]
-        break
-      }
-    }
-
-    if (latestValue === undefined) {
-      advancersStatus.text('等待 qxlive 数据')
-      return
-    }
-
-    advancersValue.text(latestValue.toLocaleString('zh-CN'))
-    advancersStatus.text(previousAdvancersSeries ? '来自 qxlive · 含昨日对照' : '来自 qxlive · 正在加载昨日对照')
+    advancersValue.text(up.toLocaleString('zh-CN'))
+    advancersStatus.text('来自东财快照 · 涨 ' + up + ' / 跌 ' + down + ' / 平 ' + flat)
 
     if (!advancersChartInstance) {
       advancersChartInstance = echarts.init(advancersChart[0])
     }
 
-    // 昨日做成橙色虚线、今日亮绿实线：暗色主题下原来的灰/绿都偏暗容易糊在一起，实虚线 + 冷暖色对比一眼可分
     const advDark = document.documentElement.getAttribute('data-theme') === 'dark'
-    const todayColor = advDark ? '#5fb98a' : '#2f8f6b'
-    const prevColor = advDark ? '#f0a860' : '#d9822b'
-    let chartSeries = [{
-      name: '880005',
-      type: 'line',
-      data: alignSeriesToAxis(values, axis),
-      smooth: true,
-      showSymbol: false,
-      connectNulls: false,
-      lineStyle: { width: 2.4, color: todayColor },
-      itemStyle: { color: todayColor },
-      areaStyle: { color: advDark ? 'rgba(95, 185, 138, 0.14)' : 'rgba(47, 143, 107, 0.12)' }
-    }]
-    if (Array.isArray(previousAdvancersSeries)) {
-      chartSeries.push({
-        name: '昨日',
-        type: 'line',
-        data: alignSeriesToAxis(previousAdvancersSeries),
-        smooth: true,
-        showSymbol: false,
-        connectNulls: false,
-        lineStyle: { width: 1.8, color: prevColor, type: 'dashed' },
-        itemStyle: { color: prevColor }
-      })
-    }
+    const upColor = advDark ? '#5fb98a' : '#2f8f6b'
+    const downColor = advDark ? '#e0625a' : '#d2453a'
+    const flatColor = advDark ? '#8a918b' : '#9aa09a'
 
     advancersChartInstance.setOption({
       animation: false,
       grid: { left: 12, right: 12, top: 18, bottom: 24, containLabel: true },
       tooltip: { trigger: 'axis' },
-      legend: {
-        show: Array.isArray(previousAdvancersSeries),
-        top: 2,
-        right: 8,
-        itemWidth: 16,
-        itemHeight: 2,
-        textStyle: { color: '#8a918b', fontSize: 10 }
-      },
       xAxis: {
         type: 'category',
-        boundaryGap: false,
-        data: intradayAxis,
-        axisLabel: { color: '#8a918b', fontSize: 10, hideOverlap: true },
+        data: ['上涨', '下跌', '平盘'],
+        axisLabel: { color: '#8a918b', fontSize: 10 },
         axisLine: { lineStyle: { color: '#dfe4de' } }
       },
       yAxis: {
@@ -2425,40 +2379,31 @@
         axisLabel: { color: '#8a918b', fontSize: 10 },
         splitLine: { lineStyle: { color: '#edf0ec' } }
       },
-      series: chartSeries
+      series: [{
+        name: '家数',
+        type: 'bar',
+        data: [
+          { value: up, itemStyle: { color: upColor } },
+          { value: down, itemStyle: { color: downColor } },
+          { value: flat, itemStyle: { color: flatColor } }
+        ],
+        barWidth: '40%'
+      }]
     }, true)
   }
 
   function fetchPreviousAdvancers() {
-    $.ajax({
-      type: 'POST',
-      url: 'https://api.duanxianxia.com/api/getLastQxlive',
-      data: {},
-      dataType: 'json',
-      success: function (data) {
-        let series = data && data.qxlast && data.qxlast.SZ
-        if (Array.isArray(series)) {
-          previousAdvancersSeries = series
-          if (latestAdvancersData) {
-            renderAdvancersChart(latestAdvancersData)
-          }
-        }
-      }
-    })
+    // 短线侠 getLastQxlive 已弃用，昨日对照不再获取；880005 改为东财快照，无分时昨日对照
   }
 
   function fetchAdvancers() {
     $.ajax({
-      type: 'POST',
-      url: 'https://api.duanxianxia.com/api/getLiveByStrong',
-      data: {
-        platetype: 'strong',
-        platelist: ''
-      },
+      type: 'GET',
+      url: '/api/intraday/breadth',
       dataType: 'json',
       success: renderAdvancersChart,
       error: function () {
-        advancersStatus.text('qxlive 数据暂不可用')
+        advancersStatus.text('涨跌家数快照不可用')
       }
     })
   }
@@ -2528,7 +2473,7 @@
       offset: 'auto',
       shade: 0,
       fixed: false,
-      content: 'https://duanxianxia.com',
+      content: 'https://duanxianxia.cn/web/jjlive',
       success: function (layero, index) {
         layer.full(index)
       }
@@ -2641,7 +2586,7 @@
       offset: 'auto',
       shade: 0,
       fixed: false,
-      content: 'https://duanxianxia.com'
+      content: 'https://duanxianxia.cn/web/fupangu'
     })
   })
 
@@ -2657,7 +2602,7 @@
       offset: 'lb',
       shade: 0,
       fixed: false,
-      content: 'https://duanxianxia.com',
+      content: 'https://duanxianxia.cn/web/fupan',
       success: function(layero, index){
         layer.full(index); // 最大化
       }
@@ -2671,9 +2616,7 @@
 
   // ========== 600127 量价日线（仅本页入口，未全站铺开）==========
   const STOCK_DEFAULT = '002242'
-  // 一次拉满后端上限（300 根，约两年半日线）。配合图上的 dataZoom 滑块左右拖动，
-  // 既能看近期细节，也能一路拖回更早的历史；只取 120 根时更早的 K 线完全没有入口
-  const KLINE_DAYS = 300
+  const KLINE_DAYS = 120
   let stockCode = localStorage.getItem('stock_last_code') || STOCK_DEFAULT
   let stockView = localStorage.getItem('stock_last_view') || 'intraday'
   if (stockView !== 'kline' && stockView !== 'days5') stockView = 'intraday'
@@ -3049,16 +2992,6 @@
 
     const chart = getChart(el)
     bindCrossHover(chart)
-    // 开市时段每 30 秒重绘一次：保留用户拖动后的窗口位置，不要每次刷新都弹回末 40%
-    let start = 60
-    let end = 100
-    for (const z of (chart.getOption().dataZoom || [])) {
-      if (Number.isFinite(z.start) && Number.isFinite(z.end) && z.end > z.start) {
-        start = z.start
-        end = z.end
-        break
-      }
-    }
     chart.setOption({
       animation: false,
       backgroundColor: 'transparent',
@@ -3092,8 +3025,8 @@
       },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       grid: [
-        { left: 2, right: 46, top: 4, height: '54%' },
-        { left: 2, right: 46, top: '60%', height: '14%' },
+        { left: 2, right: 46, top: 4, height: '58%' },
+        { left: 2, right: 46, top: '68%', height: '18%' },
       ],
       xAxis: [
         {
@@ -3121,22 +3054,8 @@
           axisLabel: { show: false },
         },
       ],
-      // 一次载入 300 根，默认只展开末 40%（约 120 根，保持可读密度）；
-      // 拖动滑块即可回看更早或更晚的 K 线，inside 支持直接在图上拖拽，两者联动同一时间轴
       dataZoom: [
-        {
-          type: 'slider', xAxisIndex: [0, 1], start: start, end: end,
-          // 高度与底边距经 SSR 出图实测：标签会垂到轨道下方，bottom 要留够，
-          // 否则日期标签被画布底边裁掉（22/8 时标签完整落在 251.5~260.5，与轴标签 195.9 不压叠）
-          height: 22, bottom: 8,
-          borderColor: 'transparent', backgroundColor: axisColor,
-          fillerColor: 'rgba(120,130,125,0.18)',
-          handleStyle: { color: textColor, borderColor: textColor },
-          moveHandleStyle: { color: textColor },
-          textStyle: { color: textColor, fontSize: 9 },
-          labelFormatter: function (v) { return dates[v] ? dates[v].slice(5) : '' },
-        },
-        { type: 'inside', xAxisIndex: [0, 1], start: start, end: end },
+        { type: 'inside', xAxisIndex: [0, 1], start: 55, end: 100 },
       ],
       series: [
         {
@@ -3566,7 +3485,7 @@
     const seq = ++heatSeq
     $.ajax({
       type: 'POST',
-      url: 'https://api.duanxianxia.com/api/getLiveByStrong',
+      url: '/api/getLiveByStrong',
       data: { platetype: 'strong', platelist: '' },
       dataType: 'json',
       success: function (data) {
@@ -3590,7 +3509,7 @@
   function loadHeatPrev() {
     $.ajax({
       type: 'POST',
-      url: 'https://api.duanxianxia.com/api/getLastQxlive',
+      url: '/api/getLastQxlive',
       data: {},
       dataType: 'json',
       success: function (data) {
@@ -3610,7 +3529,7 @@
     loadHeatHistory()
     $.ajax({
       type: 'POST',
-      url: 'https://api.duanxianxia.com/api/getLiveByStrong',
+      url: '/api/getLiveByStrong',
       data: { platetype: 'strong', platelist: '' },
       dataType: 'json',
       success: function (data) {
@@ -3674,7 +3593,7 @@
   function loadHeatCore() {
     $.ajax({
       type: 'POST',
-      url: 'https://api.duanxianxia.com/api/getZtliveData',
+      url: '/api/getZtliveData',
       data: {},
       dataType: 'json',
       success: function (data) { renderHeatCore(data && data.list) },
@@ -3899,8 +3818,7 @@
           const last = res.latest
           const sign = last.changePct > 0 ? '+' : ''
           document.getElementById('klineMeta').textContent =
-            res.count + ' 根（' + res.range.from.slice(5) + '–' + res.range.to.slice(5) + '）· 收 ' +
-            last.close.toFixed(2) + '（' + sign + last.changePct + '%）'
+            res.count + ' 根 · 收 ' + last.close.toFixed(2) + '（' + sign + last.changePct + '%）'
         }
         setTimeout(function () { if (stockChart && !stockChart.isDisposed()) stockChart.resize() }, 150)
         scheduleRefresh()
@@ -3921,7 +3839,7 @@
     '数字键 1-5 快速打开常用入口',
     '支线节点工具支持点击展开、悬停预览',
     '今日进度「无」视图内置便签滚动',
-    '走势详情支持名称首字母选标的，日线拖动底部滑块可回看更早的 K 线'
+    '走势详情支持名称首字母选标的、5 日分时连续查看'
   ]
   const XQ_QUOTES = [
     { n: 1, t: '杜绝临时起意，只计划操作。临时起意的操作通常是大亏的根源。或许你与赵老哥的区别就在于：不该冲动的时候你冲动了而他没冲动，该坚决的的时候他坚决了而你退缩了。失之毫厘，差之千里。淡泊一切以后，也许就会否极泰来。' },

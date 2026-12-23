@@ -8,7 +8,7 @@
  * 安全边界：
  *   - 只允许 GET，只读
  *   - 表名/列名走严格标识符校验，且必须是库里存在的表
- *   - 可选白名单 env.DB_TABLES（逗号分隔），设置后只能读这些表
+ *   - 可选白名单 env.MYSQL_TABLES（逗号分隔），设置后只能读这些表
  *   - LIMIT 上限 500，禁止任意 SQL 透传
  */
 
@@ -17,6 +17,23 @@ import { createConnection } from 'mysql2/promise'
 const IDENT = /^[A-Za-z0-9_$]{1,64}$/
 const MAX_LIMIT = 500
 const DEFAULT_LIMIT = 50
+
+/** 构建 SSL 配置（与 kline.js 同口径）：支持 off / require / verify-ca / verify-identity
+ *  - off/disable：不启用 SSL
+ *  - require：启用 SSL，不校验证书（无需 CA）
+ *  - verify-ca / verify-identity：校验证书，需配合 MYSQL_SSL_CA 提供 CA 证书内容
+ */
+function buildSsl(env) {
+  const mode = String(env.MYSQL_SSL_MODE || '').trim().toLowerCase()
+  if (!mode || mode === 'off' || mode === 'disable') return undefined
+  // workerd 的 mysql2 要求 ssl 是对象（不能是 true/false），且不支持 rejectUnauthorized。
+  // require / verify-ca / verify-identity 统一返回 {}（启用 SSL + 系统 CA 校验）；
+  // verify-ca / verify-identity 配了 MYSQL_SSL_CA 时返回 { ca } 指定 CA。
+  if (mode === 'verify-ca' || mode === 'verify-identity') {
+    if (env.MYSQL_SSL_CA) return { ca: env.MYSQL_SSL_CA }
+  }
+  return {}
+}
 
 function json(body, status = 200, cache = 'no-store') {
   return new Response(JSON.stringify(body), {
@@ -43,18 +60,20 @@ function connectionOptions(env) {
     }
   }
 
-  if (env.DB_HOST) {
+  const host = env.MYSQL_HOST
+  if (host) {
     const opts = {
-      host: env.DB_HOST,
-      port: Number(env.DB_PORT) || 3306,
-      user: env.DB_USER,
-      password: env.DB_PASSWORD,
-      database: env.DB_NAME,
+      host,
+      port: Number(env.MYSQL_PORT) || 3306,
+      user: env.MYSQL_USERNAME,
+      password: env.MYSQL_PASSWORD,
+      database: env.MYSQL_DATABASE,
       disableEval: true,
       dateStrings: true,
       connectTimeout: 10000,
     }
-    if (env.DB_SSL === 'on') opts.ssl = { rejectUnauthorized: false }
+    const ssl = buildSsl(env)
+    if (ssl) opts.ssl = ssl
     return opts
   }
 
@@ -64,7 +83,7 @@ function connectionOptions(env) {
 async function withConnection(env, fn) {
   const opts = connectionOptions(env)
   if (!opts) {
-    const err = new Error('未配置数据库：请添加 HYPERDRIVE 绑定，或设置 DB_HOST / DB_USER / DB_PASSWORD / DB_NAME')
+    const err = new Error('未配置数据库：请添加 HYPERDRIVE 绑定，或设置 MYSQL_HOST / MYSQL_USERNAME / MYSQL_PASSWORD / MYSQL_DATABASE')
     err.status = 503
     throw err
   }
@@ -77,7 +96,7 @@ async function withConnection(env, fn) {
 }
 
 function allowlist(env) {
-  return String(env.DB_TABLES || '')
+  return String(env.MYSQL_TABLES || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
@@ -133,7 +152,7 @@ async function tableData(env, name, url) {
 
   const white = allowlist(env)
   if (white.length && !white.includes(name)) {
-    return json({ ok: false, error: '该表不在 DB_TABLES 白名单内' }, 403)
+    return json({ ok: false, error: '该表不在 MYSQL_TABLES 白名单内' }, 403)
   }
 
   const limit = intParam(url.searchParams.get('limit'), DEFAULT_LIMIT, { min: 1, max: MAX_LIMIT })

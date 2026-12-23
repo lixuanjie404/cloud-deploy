@@ -699,7 +699,7 @@
       if (type == 'list') {
         $.ajax({
           type: 'POST',
-          url: host + '/api/getNewsByList',
+          url: '/api/getNewsByList',
           data: {
             name: name,
             msgtype: msgtype
@@ -752,7 +752,7 @@
 
     $.ajax({
       type: 'POST',
-      url: host + '/api/getUserZxtype',
+      url: '/api/getUserZxtype',
       data: {},
       dataType: 'json',
       success: function (data) {
@@ -785,7 +785,7 @@
       }
       $.ajax({
         type: 'POST',
-        url: host + '/api/setUserZxtype',
+        url: '/api/setUserZxtype',
         data: {
           zxtype: zxtype
         },
@@ -829,7 +829,7 @@
         yes: function (index, layero) {
           $.ajax({
             type: 'POST',
-            url: host + '/api/userAddConcept',
+            url: '/api/userAddConcept',
             data: {
               concept: $(document).find('.concept').val(),
               pubtime: $(document).find('.pubtime').val(),
@@ -859,7 +859,7 @@
       if (news[from].showtype == 'list') {
         $.ajax({
           type: 'POST',
-          url: host + '/api/getNewsByList',
+          url: '/api/getNewsByList',
           data: {
             name: from,
             msgtype: $(this).attr('msgtype')
@@ -882,7 +882,7 @@
     function getTicaiNews (type) {
       $.ajax({
         type: 'POST',
-        url: host + '/api/getTicaiNews',
+        url: '/api/getTicaiNews',
         data: {
           type: type
         },
@@ -899,7 +899,7 @@
     function getJiuyanNews () {
       $.ajax({
         type: 'POST',
-        url: host + '/api/getJiuyanNews',
+        url: '/api/getJiuyanNews',
         data: {},
         dataType: 'json',
         success: function (data) {
@@ -913,7 +913,7 @@
     function getInfo (from = 'dpzb', msgtype = 'all') {
       $.ajax({
         type: 'POST',
-        url: host + '/api/getNewsByList',
+        url: '/api/getNewsByList',
         data: {
           name: from,
           msgtype: msgtype
@@ -928,7 +928,7 @@
     function getJuheInfo (from = 'juhe', msgtype = 'all') {
       $.ajax({
         type: 'POST',
-        url: host + '/api/getNewsByList',
+        url: '/api/getNewsByList',
         data: {
           name: from,
           msgtype: msgtype

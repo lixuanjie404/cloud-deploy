@@ -89,3 +89,50 @@ test('代理兜底：转发 /api/ 前缀并透传 headers，设置缓存头', as
 test('PROXY_PREFIX 常量正确', () => {
   assert.equal(PROXY_PREFIX, '/api/')
 })
+
+test('代理兜底：POST 表单转发 body 与 method，剥掉本站 Host/Origin/Referer，且不缓存', async () => {
+  const originalFetch = globalThis.fetch
+  let captured
+  globalThis.fetch = async (target, init) => {
+    captured = { target, init }
+    return Response.json({ result: 'success' })
+  }
+  try {
+    const request = new Request('https://stock.leesamjay.workers.dev/api/getLiveByStrong', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Origin: 'https://stock.leesamjay.workers.dev',
+        Referer: 'https://stock.leesamjay.workers.dev/',
+        Host: 'stock.leesamjay.workers.dev',
+      },
+      body: 'platetype=strong&platelist=',
+    })
+    const res = await proxyFallback({ request, url: new URL(request.url) })
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { result: 'success' })
+    assert.equal(res.headers.get('Cache-Control'), 'no-store')
+    assert.equal(captured.target, PROXY_TARGET + '/api/getLiveByStrong')
+    assert.equal(captured.init.method, 'POST')
+    assert.equal(await new Response(captured.init.body).text(), 'platetype=strong&platelist=')
+    assert.equal(captured.init.headers.get('Content-Type'), 'application/x-www-form-urlencoded; charset=UTF-8')
+    assert.equal(captured.init.headers.get('Origin'), null)
+    assert.equal(captured.init.headers.get('Referer'), null)
+    assert.equal(captured.init.headers.get('Host'), null)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('代理兜底：上游非 JSON 响应原样透传状态码与正文', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('<html>error</html>', { status: 502, headers: { 'Content-Type': 'text/html' } })
+  try {
+    const request = new Request('https://x.test/api/foo')
+    const res = await proxyFallback({ request, url: new URL(request.url) })
+    assert.equal(res.status, 502)
+    assert.equal(await res.text(), '<html>error</html>')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

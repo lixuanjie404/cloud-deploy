@@ -1253,3 +1253,154 @@ test('每次重投都在任务 progress 里追加一条记录，到上限即停'
   assert.equal(appendTaskRetry(progress, { code: 'LLM_UPSTREAM' }, '再来一次', 2), null)
   assert.equal(progress.retries.length, 2)
 })
+
+// ---------- openrouter 免费路由：XML 工具调用的容错 ----------
+
+function openrouterTestEnv(extra = {}) {
+  return {
+    LLM_CHAIN: 'openrouter',
+    LLM_OPENROUTER_BASE: 'https://openrouter.ai/api/v1',
+    LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+    LLM_OPENROUTER_MODELS: 'openrouter/free',
+    TEST_KEY: 'test-key',
+    LLM_TIMEOUT: '5000',
+    ...extra,
+  }
+}
+
+const xmlToolCall = [
+  '<tool_call>',
+  '<function=search_web>',
+  '<parameter=query>',
+  '中信股份 2025年分红 保险资金',
+  '</parameter>',
+  '<parameter=limit>',
+  '5',
+  '</parameter>',
+  '<parameter=freshness>',
+  '30d',
+  '</parameter>',
+  '</function>',
+  '</tool_call>',
+].join('\n')
+
+function xmlResponse(content, extra = {}) {
+  return Response.json({
+    model: 'free-model',
+    choices: [{ finish_reason: 'stop', message: { content, ...extra } }],
+    usage: { prompt_tokens: 10, completion_tokens: 20 },
+  })
+}
+
+const jsonResponse = () => Response.json({
+  model: 'free-model',
+  choices: [{ finish_reason: 'stop', message: { content: '{"boards":[]}' } }],
+  usage: { prompt_tokens: 10, completion_tokens: 5 },
+})
+
+test('XML 工具调用被截断（无收尾标签）仍能解析并执行', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  const truncated = xmlToolCall.slice(0, xmlToolCall.length - 20)
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    return requests.length === 1 ? xmlResponse(truncated) : jsonResponse()
+  }
+  try {
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], openrouterTestEnv(), {
+      tools, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.deepEqual(observed, ['search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+    const assistant = requests[1].messages.at(-2)
+    assert.equal(assistant.tool_calls[0].function.name, 'search_web')
+    assert.equal(JSON.parse(assistant.tool_calls[0].function.arguments).query, '中信股份 2025年分红 保险资金')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('工具调用写在 reasoning 字段里也能执行', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    return requests.length === 1 ? xmlResponse('', { reasoning: xmlToolCall }) : jsonResponse()
+  }
+  try {
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], openrouterTestEnv(), {
+      tools, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.deepEqual(observed, ['search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('收尾轮禁止工具但模型仍输出 XML 时，放开工具重试本轮', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(init.body))
+    return requests.length <= 3 ? xmlResponse(xmlToolCall) : jsonResponse()
+  }
+  try {
+    const tools = [{ type: 'function', function: { name: 'search_web', parameters: { type: 'object' } } }]
+    const observed = []
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], openrouterTestEnv(), {
+      tools, maxRounds: 1, isValid: boardsOk, onTool: (name) => observed.push(name),
+    })
+    assert.deepEqual(observed, ['search_web', 'search_web'])
+    assert.deepEqual(out.parsed, { boards: [] })
+    assert.equal(requests[1].tool_choice, 'none')
+    assert.equal(requests[2].tool_choice, 'auto')
+    assert.ok(Array.isArray(requests[2].tools))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('无工具轮正文里的 XML 被剥离，不影响 JSON 提取', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => xmlResponse('结论如下\n' + xmlToolCall + '\n{"boards":[]}')
+  try {
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], openrouterTestEnv(), { tools: null, isValid: boardsOk })
+    assert.deepEqual(out.parsed, { boards: [] })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('上游以「推理不可关闭」400 拒绝时，去掉 reasoning 字段重发', async () => {
+  resetLedger()
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push(body)
+    if (requests.length === 1) {
+      return new Response(
+        JSON.stringify({ error: { message: 'Reasoning is mandatory for this endpoint and cannot be disabled.', code: 400 } }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return jsonResponse()
+  }
+  try {
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], openrouterTestEnv(), { tools: null, isValid: boardsOk })
+    assert.deepEqual(out.parsed, { boards: [] })
+    assert.deepEqual(requests[0].reasoning, { effort: 'none' })
+    assert.equal(requests[1].reasoning, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

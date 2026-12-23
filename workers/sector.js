@@ -39,8 +39,8 @@ const DDL =
   ') DEFAULT CHARSET=utf8mb4'
 
 const UPSERT =
-  'INSERT INTO sector_share (trade_date, payload, updated_at) VALUES ? AS new ' +
-  'ON DUPLICATE KEY UPDATE payload=new.payload, updated_at=new.updated_at'
+  'INSERT INTO sector_share (trade_date, payload, updated_at) VALUES ? ' +
+  'ON DUPLICATE KEY UPDATE payload=VALUES(payload), updated_at=VALUES(updated_at)'
 
 function beijingNow() {
   return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ')

@@ -16,6 +16,7 @@
 import { createConnection } from 'mysql2/promise'
 import { connectionOptions } from './kline.js'
 import { getAmountProfile, forecastAt } from './forecast.js'
+import { fetchMarketBreadth } from './fetch/eastmoney.js'
 
 const EM = 'https://push2.eastmoney.com/api/qt/stock/trends2/get'
 const EM_HIS = 'https://push2his.eastmoney.com/api/qt/stock/trends2/get'
@@ -183,7 +184,9 @@ async function fetchPrevDayIntraday (secid, todayDate) {
 async function withMysql (env, fn) {
   const opts = connectionOptions(env)
   if (!opts) throw new Error('未配置数据库')
-  const conn = await createConnection(opts)
+  // 直连模式返回 { uri, ssl, ... }：uri 必须作为 createConnection 首参，否则 mysql2 不认 uri 键（连到默认 localhost）
+  const { uri, ...rest } = opts
+  const conn = await (uri ? createConnection(uri, rest) : createConnection(opts))
   try { return await fn(conn) } finally { try { await conn.end() } catch {} }
 }
 
@@ -325,14 +328,28 @@ async function stockIntraday (env, code, url) {
   )
 }
 
+/** GET /api/intraday/breadth —— 沪深两市涨跌家数当前快照（东方财富指数 f104/f105/f106）
+ *  880005 视图数据源；短线侠 getLiveByStrong 已弃用，改走东财快照。 */
+async function breadth(url) {
+  const b = await fetchMarketBreadth()
+  if (!b.ok) {
+    return json({ ok: false, error: '涨跌家数快照不可用' }, 502)
+  }
+  return json({ ok: true, up: b.up, down: b.down, flat: b.flat, source: 'eastmoney' }, 200, 'public, max-age=30, s-maxage=60')
+}
+
 export async function handleIntradayRequest (request, env, url) {
   if (request.method !== 'GET') return json({ ok: false, error: '仅支持 GET' }, 405)
 
   const stockMatch = url.pathname.match(/^\/api\/intraday\/stock\/([^/]+)$/)
   if (stockMatch) return stockIntraday(env, decodeURIComponent(stockMatch[1]), url)
 
+  if (url.pathname === '/api/intraday/breadth') {
+    return breadth(url)
+  }
+
   if (!url.pathname.startsWith('/api/intraday/amount')) {
-    return json({ ok: false, error: '用法：/api/intraday/amount、/api/intraday/stock/:code' }, 404)
+    return json({ ok: false, error: '用法：/api/intraday/amount、/api/intraday/stock/:code、/api/intraday/breadth' }, 404)
   }
 
   let marketDays

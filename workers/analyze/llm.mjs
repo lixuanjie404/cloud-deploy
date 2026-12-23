@@ -100,71 +100,107 @@ function extractJson(text) {
 }
 
 /**
- * 兼容 Qwen3.x 把工具调用写成 XML 而非 OpenAI tool_calls 的情况。
- * 已知三种写法：
+ * 解析单个 <tool_call> 块内部：返回 { name, args }，认不出函数名返回 null。
+ */
+function parseXmlToolCallBlock(inner) {
+  let parsed = null
+  try { parsed = JSON.parse(inner) } catch { /* 不是 Hermes JSON 写法 */ }
+  if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && parsed.arguments !== undefined) {
+    let args = parsed.arguments
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args) } catch { /* 保留原字符串 */ }
+    }
+    return { name: parsed.name, args: args && typeof args === 'object' ? args : {} }
+  }
+  // 函数名三种写法：<function=foo> / <function name="foo"> / Groq 实测的裸文本 function=foo
+  const nameMatch = /<\s*function\s*=\s*([^\s>]+)\s*>/.exec(inner)
+    || /<\s*function\s+name\s*=\s*["']?([^\s>"']+)/.exec(inner)
+    || /(?:^|\n)\s*function\s*=\s*([^\s>\n]+)/.exec(inner)
+  if (!nameMatch) return null
+  const bodyStart = nameMatch.index + nameMatch[0].length
+  const closeIdx = inner.indexOf('</function>', bodyStart)
+  const body = inner.slice(bodyStart, closeIdx < 0 ? inner.length : closeIdx)
+  const args = {}
+  const pm = /<parameter=([^\s>]+)\s*>([\s\S]*?)<\/parameter>/g
+  let p
+  while ((p = pm.exec(body))) {
+    const val = String(p[2]).trim()
+    try {
+      const decoded = JSON.parse(val)
+      args[p[1]] = decoded !== null && typeof decoded === 'object' ? decoded : val
+    } catch { args[p[1]] = val }
+  }
+  // 截断导致最后一个 parameter 没有收尾标签：把剩余内容整体当作它的值
+  const headRe = /<parameter=([^\s>]+)\s*>/g
+  let head
+  while ((head = headRe.exec(body))) {
+    if (head[1] in args) continue
+    const rest = body.slice(head.index + head[0].length)
+    if (!rest.includes('</parameter>')) args[head[1]] = rest.trim()
+  }
+  return { name: nameMatch[1], args }
+}
+
+/**
+ * 兼容把工具调用写成 XML 而非 OpenAI tool_calls 的模型（Qwen3.x、部分 openrouter 免费路由）。
+ * 已知写法：
  *   Hermes（Qwen3/Qwen2.5）：<tool_call>{"name":"foo","arguments":{...}}</tool_call>
  *   Qwen3.5/3.6/3.8 模板：<tool_call><function=foo><parameter=k>v</parameter></function></tool_call>
  *   Groq 实测：函数名是裸文本 function=foo（无尖括号），但仍带 </function> 收尾
- * 仅当本轮下发了 tools 且正文含 <tool_call> 时启用；未在 tools 中的工具名不采信。
- * 返回剥离 XML 后的正文（保留前后叙述）与 OpenAI 形态的 tool_calls。
+ *   另有 <|tool_call|> 变体，以及被 max_tokens 截断 / 模型漏写导致没有收尾标签
+ *
+ * 块一律从正文剥离——留着必然让 JSON 提取失败；只有本轮下发了 tools 且函数名在 tools 内
+ * 才转成 OpenAI 形态的 tool_calls。blocks 返回识别到的块数，供上层判断
+ * 「无工具轮里模型仍强行调工具」并放开工具重试。
  */
 function parseXmlToolCalls(text, tools, meta = {}) {
   const raw = String(text || '')
-  // 没下发 tools 时模型不可能知道工具名，此时正文里的 <tool_call> 当普通文本保留
-  if (!Array.isArray(tools) || !tools.length || !raw.includes('<tool_call>')) {
-    return { content: raw, tool_calls: [] }
-  }
-  const allowed = new Set(tools
+  const openRe = /<\|?\s*tool_call\s*\|?>/g
+  const closeRe = /<\|?\/\s*tool_call\s*\|?>/g
+  const allowed = new Set((Array.isArray(tools) ? tools : [])
     .map((t) => t && t.function && t.function.name).filter(Boolean))
-  const calls = []
-  const blockRe = /<tool_call>([\s\S]*?)<\/tool_call>/g
   const idPrefix = 'xml_c' + (meta.channelIndex || 0) + 'a' + (meta.attempt || 0)
     + 'r' + (meta.round || 0) + '_'
-  let m
-  while ((m = blockRe.exec(raw))) {
-    const inner = String(m[1]).trim()
-    let name = ''
-    let args = null
-    let parsed = null
-    try { parsed = JSON.parse(inner) } catch { /* 不是 Hermes JSON 写法 */ }
-    if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && parsed.arguments !== undefined) {
-      name = parsed.name
-      if (typeof parsed.arguments === 'string') {
-        try { args = JSON.parse(parsed.arguments) } catch { args = parsed.arguments }
-      } else {
-        args = parsed.arguments
-      }
-    } else {
-      // 函数名两种写法都认：<function=foo> 与 Groq 实测的裸文本 function=foo
-      const nameMatch = /<\s*function\s*=\s*([^\s>]+)\s*>/.exec(inner)
-        || /(?:^|\n)\s*function\s*=\s*([^\s>\n]+)/.exec(inner)
-      if (!nameMatch) continue
-      name = nameMatch[1]
-      const bodyStart = nameMatch.index + nameMatch[0].length
-      const closeIdx = inner.indexOf('</function>', bodyStart)
-      const body = inner.slice(bodyStart, closeIdx < 0 ? inner.length : closeIdx)
-      args = {}
-      const pm = /<parameter=([^\s>]+)\s*>([\s\S]*?)<\/parameter>/g
-      let p
-      while ((p = pm.exec(body))) {
-        const val = String(p[2]).trim()
-        try {
-          const decoded = JSON.parse(val)
-          args[p[1]] = decoded !== null && typeof decoded === 'object' ? decoded : val
-        } catch { args[p[1]] = val }
-      }
-    }
-    if (!name || (allowed.size && !allowed.has(name))) continue
+  const calls = []
+  let blocks = 0
+  let content = ''
+  let cursor = 0
+  let open
+  while ((open = openRe.exec(raw))) {
+    closeRe.lastIndex = open.index + open[0].length
+    const close = closeRe.exec(raw)
+    const inner = raw.slice(open.index + open[0].length, close ? close.index : raw.length).trim()
+    content += raw.slice(cursor, open.index)
+    cursor = close ? close.index + close[0].length : raw.length
+    openRe.lastIndex = cursor
+    blocks++
+    const call = parseXmlToolCallBlock(inner)
+    if (!call || !allowed.has(call.name)) continue
     calls.push({
       id: idPrefix + calls.length,
       type: 'function',
-      function: { name, arguments: JSON.stringify(args && typeof args === 'object' ? args : {}) },
+      function: { name: call.name, arguments: JSON.stringify(call.args) },
     })
   }
+  if (!blocks) return { content: raw, tool_calls: calls, blocks: 0 }
+  content += raw.slice(cursor)
   return {
-    content: raw.replace(blockRe, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(),
+    content: content.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(),
     tool_calls: calls,
+    blocks,
   }
+}
+
+/**
+ * 正文优先、正文没有时回落到思考字段：部分模型把 XML 工具调用写进 reasoning 而正文为空。
+ * 思考文本原样保留（前端要展示），只取其中的 tool_calls 与块数。
+ */
+function resolveXmlCalls(contentText, reasoningText, tools, meta) {
+  const fromContent = parseXmlToolCalls(contentText, tools, meta)
+  if (fromContent.blocks || !reasoningText) return fromContent
+  const fromReasoning = parseXmlToolCalls(reasoningText, tools, meta)
+  if (!fromReasoning.blocks) return fromContent
+  return { content: fromContent.content, tool_calls: fromReasoning.tool_calls, blocks: fromReasoning.blocks }
 }
 
 function invalidOutputError(msg) {
@@ -539,10 +575,30 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     })
   }
   try {
-    const res = await fetchOnce()
+    let res = await fetchOnce()
     console.log('[llm:call]', ch.base, ch.model, 'status=' + res.status, (Date.now() - t0) + 'ms',
       'tools=' + ((tools && tools.length) || 0), 'toolChoice=' + (toolChoice || 'auto'),
       'maxTokens=' + maxTokens, 'stream=false')
+    if (!res.ok && res.status === 400 && body && body.reasoning) {
+      // openrouter 免费路由会落到「推理不可关闭」的模型上，模板里的 reasoning:{effort:'none'} 直接 400。
+      // 这类模型换个参数就能正常用：去掉该字段重发，并让本通道后续轮次都不再带它。
+      const text = (await res.text()).slice(0, 500)
+      if (/reasoning[\s\S]{0,60}(mandatory|required)|cannot be disabled/i.test(text)) {
+        const { reasoning: _dropped, ...restExtra } = ch.extraBody || {}
+        ch.extraBody = Object.keys(restExtra).length ? restExtra : null
+        delete body.reasoning
+        lastRequestBody = JSON.stringify(body)
+        res = await fetchOnce()
+        console.log('[llm:call]', ch.model, '去掉 reasoning 重发 status=' + res.status)
+      } else {
+        if (limited) observeRateLimit(key, res.status, res.headers, text)
+        const err = new Error(`${ch.base} ${ch.model} HTTP ${res.status}: ${text}`)
+        err.status = res.status
+        const code = httpErrorCode(res.status, text)
+        if (code) err.code = code
+        throw err
+      }
+    }
     if (!res.ok) {
       const bodyText = (await res.text()).slice(0, 500)
       if (limited) observeRateLimit(key, res.status, res.headers, bodyText)
@@ -555,7 +611,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     const ct = res.headers.get('content-type') || ''
     if (ct.includes('text/event-stream')) {
       const s = await readChatStream(res, onEvent, traceBase)
-      const xml = parseXmlToolCalls(s.content, tools, traceBase)
+      const xml = resolveXmlCalls(s.content, s.reasoningText, tools, traceBase)
       const content = xml.content
       const tool_calls = s.tool_calls.length ? s.tool_calls : xml.tool_calls
       const u = s.usage || {}
@@ -578,7 +634,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
         reasoning: s.reasoningText,
       })
       return {
-        content, tool_calls, finish: s.finish,
+        content, tool_calls, finish: s.finish, xmlBlocks: xml.blocks,
         _model: s.model || ch.model, reasoning: s.reasoningText, usage: s.usage,
       }
     }
@@ -586,8 +642,8 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     const choice0 = data && data.choices && data.choices[0]
     const message = (choice0 && choice0.message) || {}
     const reasoning = message.reasoning_content || message.reasoning || ''
-    // Qwen3.x 有时把工具调用写成 XML 放在 content 里，归一为 OpenAI tool_calls
-    const xml = parseXmlToolCalls(message.content, tools, traceBase)
+    // 部分模型把工具调用写成 XML 放在 content 或思考里，归一为 OpenAI tool_calls
+    const xml = resolveXmlCalls(message.content, reasoning, tools, traceBase)
     const content = xml.content
     const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : []
     const tool_calls = rawToolCalls.length ? rawToolCalls : xml.tool_calls
@@ -616,6 +672,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
       content,
       tool_calls,
       finish,
+      xmlBlocks: xml.blocks,
       _model: (data && data.model) || ch.model,
       reasoning,
       usage: u,
@@ -839,6 +896,17 @@ export async function chatWithTools(messages, env, opt = {}) {
             } else {
               throw err
             }
+          }
+          if (forcedFinal && useTools && noToolsRetries < 3 && msg.xmlBlocks > 0
+            && !extractJson(msg.content)) {
+            // 收尾轮（无工具或 tool_choice=none）模型仍以 XML 形式强行调工具（剥离后正文里没有可解析的 JSON）。
+            // 放开工具重试本轮，让这次调用合法化并被正常执行，避免整条通道被判失败。
+            noToolsRetries++
+            effectiveTools = useTools
+            forcedFinal = false
+            msg = await chatOnce(ch, convo, effectiveTools, env, 'auto', onEvent,
+              { ...opt.traceMeta, round, channelIndex: ci + 1, attempt: attempt + 1, noToolsRetry: noToolsRetries }, opt)
+            if (msg.reasoning) allReasoning += msg.reasoning
           }
           if (msg.tool_calls.length && effectiveTools && !forcedFinal) {
             // 有限额通道每轮最多保留 2 个 tool 结果；assistant.tool_calls 与 tool 消息保持一致，

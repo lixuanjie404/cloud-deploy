@@ -10,11 +10,13 @@ function config() {
 export function dbConfig() {
   const env = config()
   return {
-    host: env.DB_HOST || env.MYSQL_HOST || '',
-    port: Number(env.DB_PORT || env.MYSQL_PORT || 3306),
-    user: env.DB_USER || env.MYSQL_USERNAME || '',
-    password: env.DB_PASSWORD ?? env.MYSQL_PASSWORD ?? '',
-    database: env.DB_NAME || env.MYSQL_DATABASE || '',
+    host: env.MYSQL_HOST || '',
+    port: Number(env.MYSQL_PORT || 3306),
+    user: env.MYSQL_USERNAME || '',
+    password: env.MYSQL_PASSWORD ?? '',
+    database: env.MYSQL_DATABASE || '',
+    sslMode: String(env.MYSQL_SSL_MODE || '').trim().toLowerCase(),
+    sslCa: env.MYSQL_SSL_CA || '',
   }
 }
 

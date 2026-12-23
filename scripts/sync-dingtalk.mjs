@@ -31,6 +31,19 @@ const IMAGE_DDL =
   'UNIQUE KEY uk_dingtalk_image_msg_media (message_id, media_id)' +
   ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
 
+// dingtalk_message 此前缺失建表语句，迁到新库（空库）时 INSERT 会因表不存在报错，现补齐。
+// create_time 带索引：events.js 按 create_time 倒序 + 区间过滤，无索引会全表扫。
+const MESSAGE_DDL =
+  'CREATE TABLE IF NOT EXISTS dingtalk_message (' +
+  'message_id VARCHAR(64) NOT NULL PRIMARY KEY,' +
+  'create_time DATETIME NULL,' +
+  'sender VARCHAR(128) NULL,' +
+  'group_name VARCHAR(128) NULL,' +
+  'content TEXT NULL,' +
+  'synced_at DATETIME NULL,' +
+  'KEY ix_dingtalk_create_time (create_time)' +
+  ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+
 const IMAGE_UPSERT_SQL =
   'INSERT IGNORE INTO dingtalk_message_image (message_id, media_id, mime_type, size_bytes, image) VALUES ?'
 
@@ -68,9 +81,9 @@ function nowSqlTime() {
 
 const UPSERT_SQL =
   'INSERT INTO dingtalk_message (message_id, create_time, sender, group_name, content, synced_at) ' +
-  'VALUES ? AS new ON DUPLICATE KEY UPDATE ' +
-  'create_time=new.create_time, sender=new.sender, group_name=new.group_name, ' +
-  'content=new.content, synced_at=new.synced_at'
+  'VALUES ? ON DUPLICATE KEY UPDATE ' +
+  'create_time=VALUES(create_time), sender=VALUES(sender), group_name=VALUES(group_name), ' +
+  'content=VALUES(content), synced_at=VALUES(synced_at)'
 
 async function main() {
   const days = parseDays()
@@ -114,12 +127,22 @@ async function main() {
     process.exitCode = 1
     return
   }
-  const conn = await createConnection({
+  const connOpts = {
     host: db.host, port: db.port, user: db.user,
     password: db.password, database: db.database,
     disableEval: true, connectTimeout: 10000,
-  })
+  }
+  // TiDB Cloud 等强制 TLS 的库需要 SSL；sslMode 控制是否校验证书
+  if (db.sslMode && db.sslMode !== 'off' && db.sslMode !== 'disable') {
+    connOpts.ssl = { rejectUnauthorized: false }
+    if (db.sslMode === 'verify-ca' || db.sslMode === 'verify-identity') {
+      connOpts.ssl.rejectUnauthorized = true
+      if (db.sslCa) connOpts.ssl.ca = db.sslCa
+    }
+  }
+  const conn = await createConnection(connOpts)
   try {
+    await conn.query(MESSAGE_DDL)
     await conn.query(IMAGE_DDL)
     let written = 0
     for (let i = 0; i < rows.length; i += 500) {

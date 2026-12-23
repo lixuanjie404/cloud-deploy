@@ -98,7 +98,7 @@ export async function saveDailyReport(env, data) {
     await ensureTables(conn)
     await conn.query(
       'INSERT INTO daily_report (trade_date, payload, sections_failed, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ' +
-      'AS new ON DUPLICATE KEY UPDATE payload=new.payload, sections_failed=new.sections_failed, updated_at=new.updated_at',
+      'ON DUPLICATE KEY UPDATE payload=VALUES(payload), sections_failed=VALUES(sections_failed), updated_at=VALUES(updated_at)',
       [data.tradeDate, JSON.stringify(data.payload), (data.sectionsFailed || []).join(',').slice(0, 200), now, now],
     )
     return true
@@ -181,9 +181,9 @@ export async function markPushed(env, date, ok, error) {
 
 const BILLBOARD_UPSERT =
   'INSERT INTO lhb_billboard (trade_date, code, explanation, name, change_pct, close, turnover, buy_amt, sell_amt, net_amt, deal_amt, accum_amount, deal_ratio, explain_text) ' +
-  'VALUES ? AS new ON DUPLICATE KEY UPDATE name=new.name, change_pct=new.change_pct, close=new.close, turnover=new.turnover, ' +
-  'buy_amt=new.buy_amt, sell_amt=new.sell_amt, net_amt=new.net_amt, deal_amt=new.deal_amt, accum_amount=new.accum_amount, ' +
-  'deal_ratio=new.deal_ratio, explain_text=new.explain_text'
+  'VALUES ? ON DUPLICATE KEY UPDATE name=VALUES(name), change_pct=VALUES(change_pct), close=VALUES(close), turnover=VALUES(turnover), ' +
+  'buy_amt=VALUES(buy_amt), sell_amt=VALUES(sell_amt), net_amt=VALUES(net_amt), deal_amt=VALUES(deal_amt), accum_amount=VALUES(accum_amount), ' +
+  'deal_ratio=VALUES(deal_ratio), explain_text=VALUES(explain_text)'
 
 /** 批量 upsert 龙虎榜个股榜（当日全量） */
 export async function upsertLhbBillboard(env, date, rows) {
@@ -210,7 +210,7 @@ export async function upsertLhbBillboard(env, date, rows) {
 
 const SEAT_UPSERT =
   'INSERT INTO lhb_seat (trade_date, code, side, seat_code, seat_name, seat_type, buy, sell, net) ' +
-  'VALUES ? AS new ON DUPLICATE KEY UPDATE seat_name=new.seat_name, seat_type=new.seat_type, buy=new.buy, sell=new.sell, net=new.net'
+  'VALUES ? ON DUPLICATE KEY UPDATE seat_name=VALUES(seat_name), seat_type=VALUES(seat_type), buy=VALUES(buy), sell=VALUES(sell), net=VALUES(net)'
 
 /** 批量 upsert 席位明细 */
 export async function upsertLhbSeats(env, date, rows) {

@@ -285,7 +285,7 @@ $(function () {
       return _0x390d45();
     },
     "hTnze": _0x2b6a0a(176, "QT7a"),
-    "qYYbm": "https://api.duanxianxia.com/api/getZtliveData",
+    "qYYbm": "/api/getZtliveData",
     "tNPSY": function (_0x4f9009) {
       return _0x4f9009();
     },

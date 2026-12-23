@@ -15,8 +15,52 @@ import { connectionOptions } from './kline.js'
 
 const UPSERT_SQL =
   'INSERT INTO daily_bar (code, adjust, trade_date, open, high, low, close, volume, amount) ' +
-  'VALUES ? AS new ON DUPLICATE KEY UPDATE ' +
-  'open=new.open, high=new.high, low=new.low, close=new.close, volume=new.volume, amount=new.amount'
+  'VALUES ? ON DUPLICATE KEY UPDATE ' +
+  'open=VALUES(open), high=VALUES(high), low=VALUES(low), close=VALUES(close), volume=VALUES(volume), amount=VALUES(amount)'
+
+/** 建表 DDL：日线、标的映射、热榜。全部 CREATE TABLE IF NOT EXISTS，首次使用自动建。
+ *  daily_bar / stock_list 此前缺失建表语句，迁到新库（空库）时会因表不存在报错，现补齐。
+ */
+const DDL = [
+  'CREATE TABLE IF NOT EXISTS daily_bar (' +
+  ' code CHAR(6) NOT NULL,' +
+  ' adjust VARCHAR(8) NOT NULL,' +
+  ' trade_date DATE NOT NULL,' +
+  ' open DOUBLE NULL,' +
+  ' high DOUBLE NULL,' +
+  ' low DOUBLE NULL,' +
+  ' close DOUBLE NULL,' +
+  ' volume DOUBLE NULL,' +
+  ' amount DOUBLE NULL,' +
+  ' PRIMARY KEY (code, adjust, trade_date)' +
+  ') DEFAULT CHARSET=utf8mb4',
+  'CREATE TABLE IF NOT EXISTS stock_list (' +
+  ' code CHAR(6) NOT NULL PRIMARY KEY,' +
+  " name VARCHAR(64) NOT NULL DEFAULT ''" +
+  ') DEFAULT CHARSET=utf8mb4',
+  'CREATE TABLE IF NOT EXISTS hot_stock (' +
+  ' source VARCHAR(16) NOT NULL,' +
+  ' code CHAR(6) NOT NULL,' +
+  " name VARCHAR(64) NOT NULL DEFAULT ''," +
+  ' rank_no INT NOT NULL,' +
+  ' heat DOUBLE NOT NULL DEFAULT 0,' +
+  ' fetched_at DATETIME NOT NULL,' +
+  ' PRIMARY KEY (source, code)' +
+  ') DEFAULT CHARSET=utf8mb4',
+]
+
+let tablesReady = null
+
+/** 建表只做一次；失败后清空 promise，下次请求可重试 */
+function ensureTables(conn) {
+  if (!tablesReady) {
+    tablesReady = Promise.all(DDL.map((sql) => conn.query(sql))).catch((err) => {
+      tablesReady = null
+      throw err
+    })
+  }
+  return tablesReady
+}
 
 /** 建立连接（复用 kline.js 的 HYPERDRIVE / DB_* 逻辑） */
 async function connect(env) {
@@ -48,6 +92,7 @@ export async function upsertDailyBars(env, code, adjust, bars) {
   const rows = bars.map((b) => toRow(code, adjust, b))
   const conn = await connect(env)
   try {
+    await ensureTables(conn)
     // 分批，避免单条 SQL 过大（每批 500 行）
     let written = 0
     for (let i = 0; i < rows.length; i += 500) {
@@ -95,6 +140,7 @@ function rowToBar(r) {
 export async function readDailyBars(env, code, adjust, limit = 90) {
   const conn = await connect(env)
   try {
+    await ensureTables(conn)
     const [rows] = await conn.query(READ_SQL, [code, adjust, limit])
     return rows.map(rowToBar).filter((b) => b.close > 0)
   } finally {
@@ -120,6 +166,7 @@ export async function readDailyBarsBatch(env, specs, limit = 90) {
 const BAR_COLS = 'code, adjust, trade_date, open, high, low, close, volume, amount'
 
 async function queryBarsBatch(conn, specs, limit) {
+  await ensureTables(conn)
   const part = '(SELECT ' + BAR_COLS + ' FROM daily_bar WHERE code = ? AND adjust = ? ORDER BY trade_date DESC LIMIT ?)'
   const sql = specs.map(() => part).join(' UNION ALL ')
   const params = specs.flatMap((s) => [s.code, s.adjust, limit])
@@ -147,6 +194,7 @@ async function queryBarsBatch(conn, specs, limit) {
 export async function readBarsWithNames(env, specs, codes, limit = 90) {
   const conn = await connect(env)
   try {
+    await ensureTables(conn)
     const bars = await queryBarsBatch(conn, specs, limit)
     const names = new Map()
     if (codes && codes.length) {
@@ -160,20 +208,9 @@ export async function readBarsWithNames(env, specs, codes, limit = 90) {
   }
 }
 
-const HOT_DDL =
-  'CREATE TABLE IF NOT EXISTS hot_stock (' +
-  ' source VARCHAR(16) NOT NULL,' +
-  ' code CHAR(6) NOT NULL,' +
-  " name VARCHAR(64) NOT NULL DEFAULT ''," +
-  ' rank_no INT NOT NULL,' +
-  ' heat DOUBLE NOT NULL DEFAULT 0,' +
-  ' fetched_at DATETIME NOT NULL,' +
-  ' PRIMARY KEY (source, code)' +
-  ') DEFAULT CHARSET=utf8mb4'
-
 const HOT_UPSERT_SQL =
-  'INSERT INTO hot_stock (source, code, name, rank_no, heat, fetched_at) VALUES ? AS new ' +
-  'ON DUPLICATE KEY UPDATE name=new.name, rank_no=new.rank_no, heat=new.heat, fetched_at=new.fetched_at'
+  'INSERT INTO hot_stock (source, code, name, rank_no, heat, fetched_at) VALUES ? ' +
+  'ON DUPLICATE KEY UPDATE name=VALUES(name), rank_no=VALUES(rank_no), heat=VALUES(heat), fetched_at=VALUES(fetched_at)'
 
 /**
  * 整源刷新热榜（每小时 Cron 调用）：upsert 本批 + 删除掉榜标的 + 清理 3 天前的陈旧行。
@@ -188,7 +225,7 @@ export async function upsertHotStocks(env, source, items) {
   const rows = items.map((it) => [source, it.code, it.name || '', it.rank, it.heat || 0, now])
   const conn = await connect(env)
   try {
-    await conn.query(HOT_DDL)
+    await ensureTables(conn)
     await conn.query(HOT_UPSERT_SQL, [rows])
     const ph = items.map(() => '?').join(',')
     await conn.query(
@@ -209,6 +246,7 @@ export async function upsertHotStocks(env, source, items) {
 export async function readHotStocks(env) {
   const conn = await connect(env)
   try {
+    await ensureTables(conn)
     const [rows] = await conn.query(
       "SELECT source, code, name, rank_no, heat, DATE_FORMAT(fetched_at, '%Y-%m-%d %H:%i') AS fetched_at FROM hot_stock ORDER BY source, rank_no",
     )
@@ -231,6 +269,7 @@ export async function readHotStocks(env) {
 export async function latestDate(env, code, adjust) {
   const conn = await connect(env)
   try {
+    await ensureTables(conn)
     const [rows] = await conn.query(
       'SELECT MAX(trade_date) AS d FROM daily_bar WHERE code = ? AND adjust = ?',
       [code, adjust],

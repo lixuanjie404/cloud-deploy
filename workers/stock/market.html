@@ -899,8 +899,8 @@
         loadDetail($(this).attr('data-code'))
       })
 
-      $('.toggle button').on('click', function () {
-        $('.toggle button').removeClass('is-active')
+      $('.toggle button[data-pt]').on('click', function () {
+        $(this).closest('.toggle').find('button').removeClass('is-active')
         $(this).addClass('is-active')
         platetype = $(this).attr('data-pt')
         load()

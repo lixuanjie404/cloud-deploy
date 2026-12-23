@@ -90,7 +90,7 @@ npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 
 - `/message` → 返回 "Hello, World!"
 - `/random` 或 `/uuid` → 返回随机 UUID（可设置调试器断点）
 - `/api/db/*` → MySQL 只读接口（见下），命中后不进入代理
-- `/api/*` → 代理到 `https://api.duanxianxia.com/api/*`，使用 30 分钟缓存
+- `/api/*` → 代理到 `https://api.duanxianxia.com/api/*`（POST 不缓存；GET 30 分钟缓存）；前端页面统一用同源相对路径 `/api/...` 走该代理，避免跨域 CORS
 - 其他路由 → 404
 
 ### MySQL 只读接口（workers/db.js）

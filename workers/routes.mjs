@@ -60,12 +60,24 @@ export const routes = [
   { method: 'DELETE', pattern: /^\/api\/analyze\/tasks\/(.+)$/, handle: withId(handleDeleteTask) },
   { method: null, pattern: /^\/api\/analyze\/tasks\/(.+)$/, handle: withId(handleGetTask) },
 
-  // 调试：检查 Queue binding
-  { method: null, pattern: /^\/api\/debug\/bindings$/, handle: (c) => Response.json({
-    hasQueue: !!c.env.catalyst_analysis_queue,
-    queueType: typeof c.env.catalyst_analysis_queue,
-    hasHyperdrive: !!c.env.HYPERDRIVE,
-  }) },
+  // 调试：检查 Queue binding 与数据库变量注入状态
+  { method: null, pattern: /^\/api\/debug\/bindings$/, handle: (c) => {
+    const env = c.env
+    return Response.json({
+      hasQueue: !!env.catalyst_analysis_queue,
+      queueType: typeof env.catalyst_analysis_queue,
+      hasHyperdrive: !!env.HYPERDRIVE,
+      mysql: {
+        host: env.MYSQL_HOST != null ? 'set' : 'MISSING',
+        port: env.MYSQL_PORT || '',
+        user: env.MYSQL_USERNAME != null ? 'set' : 'MISSING',
+        database: env.MYSQL_DATABASE || '',
+        sslMode: env.MYSQL_SSL_MODE || '',
+        password: env.MYSQL_PASSWORD != null ? 'set' : 'MISSING',
+      },
+      dbKeys: Object.keys(env).filter((k) => k.startsWith('MYSQL_') || k.startsWith('DB_')),
+    })
+  } },
 
   // 催化推演：缓存查询 / 同步分析（精确，避免吞掉上面的子路径）
   { method: null, pattern: /^\/api\/analyze\/cache$/, handle: withEnv(handleAnalyzeCache) },
@@ -99,18 +111,33 @@ export const PROXY_PREFIX = '/api/'
 // 上游已由 duanxianxia.cn 迁移到 api.duanxianxia.com（.cn 全域 403，含根路径）
 export const PROXY_TARGET = 'https://api.duanxianxia.com'
 
+/** 不转发给上游的请求头：Host/Content-Length 由运行时按目标地址与 body 重算；
+ *  Origin/Referer 是本站（workers.dev）的，传给上游会带着跨源身份，可能被上游拒绝 */
+const PROXY_DROP_HEADERS = ['host', 'content-length', 'connection', 'origin', 'referer']
+
 /** 未命中路由时：/api/ 前缀转发到上游，其余 404 */
 export async function proxyFallback(c) {
   if (!c.url.pathname.startsWith(PROXY_PREFIX)) {
     return new Response('Not Found', { status: 404 })
   }
-  const response = await fetch(PROXY_TARGET + c.url.pathname, {
-    method: c.request.method,
-    body: c.request.body,
-    headers: c.request.headers, // 原 index.js 误写为 request.header，此处修正
+  const method = c.request.method
+  const headers = new Headers(c.request.headers)
+  for (const name of PROXY_DROP_HEADERS) headers.delete(name)
+  const upstream = await fetch(PROXY_TARGET + c.url.pathname + c.url.search, {
+    method,
+    body: method === 'GET' || method === 'HEAD' ? undefined : c.request.body,
+    headers,
   })
-  const data = await response.json()
-  const resp = Response.json(data)
-  resp.headers.set('Cache-Control', 'public, max-age=1800, s-maxage=1800')
+  const text = await upstream.text()
+  let data
+  try { data = JSON.parse(text) } catch { data = undefined }
+  const resp = data !== undefined
+    ? Response.json(data, { status: upstream.status })
+    : new Response(text, {
+      status: upstream.status,
+      headers: { 'Content-Type': upstream.headers.get('content-type') || 'text/plain; charset=utf-8' },
+    })
+  // 只给 GET 加长缓存：上游行情/榜单接口多为 POST，实时数据不能被浏览器或中间层缓存
+  resp.headers.set('Cache-Control', method === 'GET' ? 'public, max-age=1800, s-maxage=1800' : 'no-store')
   return resp
 }

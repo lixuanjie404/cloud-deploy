@@ -13,6 +13,57 @@ import { fetchXinhua } from './fetch/xinhua.mjs'
 import { eventKey, findCachedEventKeys } from './analyze/cache.mjs'
 import { findDoneTaskEventKeys } from './analyze/taskstore.mjs'
 
+// dingtalk_message / dingtalk_message_image 建表 DDL：
+// 此前建表只在 scripts/sync-dingtalk.mjs（本地脚本），Worker 端读表时表不存在会报错，
+// 新库（空库）首次访问催化推演事件列表即 500。现补齐，首次读取自动建表。
+const DINGTALK_DDL = [
+  'CREATE TABLE IF NOT EXISTS dingtalk_message (' +
+  'message_id VARCHAR(64) NOT NULL PRIMARY KEY,' +
+  'create_time DATETIME NULL,' +
+  'sender VARCHAR(128) NULL,' +
+  'group_name VARCHAR(128) NULL,' +
+  'content TEXT NULL,' +
+  'synced_at DATETIME NULL,' +
+  'KEY ix_dingtalk_create_time (create_time)' +
+  ') DEFAULT CHARSET=utf8mb4',
+  'CREATE TABLE IF NOT EXISTS dingtalk_message_image (' +
+  'id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,' +
+  'message_id VARCHAR(64) NOT NULL,' +
+  'media_id VARCHAR(128) NOT NULL,' +
+  "mime_type VARCHAR(64) NOT NULL DEFAULT 'image/jpeg'," +
+  'size_bytes INT UNSIGNED NOT NULL DEFAULT 0,' +
+  'image LONGBLOB NOT NULL,' +
+  'created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,' +
+  'PRIMARY KEY (id),' +
+  'UNIQUE KEY uk_dingtalk_image_msg_media (message_id, media_id)' +
+  ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+]
+
+let dingtalkTablesReady = null
+
+/** 建表只做一次；失败后清空 promise，下次请求可重试 */
+function ensureDingtalkTables(conn) {
+  if (!dingtalkTablesReady) {
+    dingtalkTablesReady = Promise.all(DINGTALK_DDL.map((sql) => conn.query(sql))).catch((err) => {
+      dingtalkTablesReady = null
+      throw err
+    })
+  }
+  return dingtalkTablesReady
+}
+
+/** 建立连接：直连模式返回 { uri, ssl, ... }，uri 必须作为 createConnection 首参传入，
+ *  否则 mysql2 不认 uri 键（会连到默认 localhost 且不走 TLS）。与 store.js / sector.js 同口径。 */
+async function connect(env) {
+  const opts = connectionOptions(env)
+  if (!opts) throw new Error('未配置数据库连接')
+  if (opts && typeof opts.uri === 'string') {
+    const { uri, ...rest } = opts
+    return createConnection(uri, rest)
+  }
+  return createConnection(opts)
+}
+
 function json(body, status = 200, cache = 'no-store') {
   return new Response(JSON.stringify(body), {
     status,
@@ -50,10 +101,14 @@ function pickDingtalkTitle(content) {
 
 /** 钉钉消息从库读（按 create_time 倒序，支持分页、天数与关键词过滤） */
 async function readDingtalk(env, limit, offset, days, q) {
-  const opts = connectionOptions(env)
-  if (!opts) return { error: '未配置数据库连接' }
-  const conn = await createConnection(opts)
+  let conn
   try {
+    conn = await connect(env)
+  } catch (err) {
+    return { error: '数据库连接失败：' + String(err.message || err).slice(0, 200) }
+  }
+  try {
+    await ensureDingtalkTables(conn)
     // create_time 存的是北京时间字符串，用同样口径算起点（days 过滤此前解析未用，现补上）
     const since = new Date(Date.now() - days * 86400000 + 8 * 3600000)
       .toISOString().slice(0, 19).replace('T', ' ')
@@ -113,11 +168,14 @@ export async function handleImage(request, env, url) {
   const mediaId = (url.searchParams.get('media_id') || '').trim().slice(0, 128)
   if (!messageId || !mediaId) return json({ ok: false, error: '缺少 message_id 或 media_id' }, 400)
 
-  const opts = connectionOptions(env)
-  if (!opts) return json({ ok: false, error: '未配置数据库连接' }, 503)
   let conn
   try {
-    conn = await createConnection(opts)
+    conn = await connect(env)
+  } catch {
+    return json({ ok: false, error: '未配置数据库连接' }, 503)
+  }
+  try {
+    await ensureDingtalkTables(conn)
     const [rows] = await conn.query(
       'SELECT image, mime_type, size_bytes FROM dingtalk_message_image WHERE message_id=? AND media_id=? LIMIT 1',
       [messageId, mediaId],

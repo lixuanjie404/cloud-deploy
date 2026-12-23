@@ -32,7 +32,7 @@
 	"vars": {
 		"INDEX_CODES": "000300",
 		"UPSERT_TAIL": "120",
-		"DB_TABLES": "",
+		"MYSQL_TABLES": "",
 		"LLM_TIMEOUT": "600000",
 		// 仅未知阶段的兜底额度；主分析固定 20000、标的消歧固定 2048（见 workers/analyze/llm.mjs）
 		"LLM_MAX_TOKENS": "8192",
@@ -61,15 +61,17 @@
 		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
 		 *   moma       —— 移动云 glm-5.3（thinking 保持 enabled，需 MOVACLOUD_KEY）
 		 *   groq       —— Groq openai/gpt-oss-120b（需 GROQ_API_KEY；reasoning_effort=medium + include_reasoning，联网走内置 browser_search 与 search_web 工具）
-		 *   openrouter —— OpenRouter 免费模型 openrouter/free（需 OPENROUTER_API_KEY）
+		 *   openrouter —— OpenRouter 免费模型（需 OPENROUTER_API_KEY；模型清单见 LLM_OPENROUTER_MODELS）
 		 * 每个通道的 url / key 变量名 / model 全部由配置提供（无模板默认值）：
 		 *   LLM_<ID>_BASE      OpenAI 兼容根地址
 		 *   LLM_<ID>_KEY_ENV   密钥变量名（线上 secret / 本地 .dev.vars），必填
 		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
 		 * 三项缺一则跳过该通道。能力特性（如 moma 的 thinking）由代码模板提供。
 		 */
-		"LLM_CHAIN": "moma,openrouter",
+		// 全局链：主分析（main-analysis / macro-*）优先 openrouter，失败降级 moma
+		"LLM_CHAIN": "openrouter,moma",
 		// Groq 限流偏紧：仅用于消息路由/分类（route 阶段），不参与主分析/宏观/消歧
+		// 路由与类型识别（stage=route）固定走 groq：路由只需一次无工具 JSON 调用，groq 延迟低
 		"LLM_CHAIN_ROUTE": "groq",
 		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
 		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
@@ -79,7 +81,34 @@
 		"LLM_MOMA_MODELS": "glm-5.3",
 		"LLM_OPENROUTER_BASE": "https://openrouter.ai/api/v1",
 		"LLM_OPENROUTER_KEY_ENV": "OPENROUTER_API_KEY",
-		"LLM_OPENROUTER_MODELS": "openrouter/free"
+		/**
+		 * 不用 openrouter/free 元路由：它每次请求随机落到池中任意免费模型，工具协议/限流/推理要求都不可控。
+		 * 这里按 2026-12-14 实测的工具调用稳定性排序（每项都是「带 tools 的首轮 + 工具结果回放」跑通）：
+		 *   1-3 nvidia/nemotron-3-*        标准 tool_calls、支持 tool_choice、不强制推理
+		 *   4   scaledown/toolcall         同上，作为 nemotron 之外的异构回退
+		 *   5   nemotron-3-nano-omni       推理型，样本少但协议标准
+		 *   6-7 muse-ember / flint-v1.1    强制推理：模板的 reasoning:{effort:'none'} 会 400，
+		 *                                  靠 chatOnce 去掉该字段重发（多花一次请求），故排在后面；
+		 *                                  flint 还不支持 tool_choice（宏观七步首轮要 required）
+		 * 未入列：flint-latest（tool_choice=auto 下实测有一次不调工具）、liquid/lfm-3-1.7b（强制推理且未跑通）、
+		 *         gemma-4-26b/31b（只测到限流，无成功样本）。
+		 * 注意：免费额度是账号级按天计（free-models-per-day），多列模型不提升吞吐，只提供回退顺序。
+		 */
+		"LLM_OPENROUTER_MODELS": "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free,scaledown/toolcall:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,meta/muse-ember-1.1:free,recursive/flint-v1.1:free",
+		/**
+		 * 数据库（TiDB Cloud，MySQL 协议直连，不走 Hyperdrive）
+		 * 连接串：jdbc:mysql://2zyfNbqhUsWWgrF.root:<PASSWORD>@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/ai_stock?sslMode=VERIFY_IDENTITY
+		 * - MYSQL_HOST / MYSQL_PORT / MYSQL_USERNAME / MYSQL_DATABASE：连接参数（端口 4000 是 TiDB Cloud 默认）
+		 * - MYSQL_SSL_MODE：off / require / verify-ca / verify-identity
+		 *   当前用 require：启用 SSL 但不校验证书，无需配置 CA，快速可用。
+		 *   若后续要严格校验证书，改 verify-identity 并配 MYSQL_SSL_CA（TiDB Cloud 控制台下载 CA）。
+		 * - MYSQL_PASSWORD：密码走 wrangler secret（不进版本控制），部署时 wrangler secret put MYSQL_PASSWORD
+		 */
+		"MYSQL_HOST": "gateway01.ap-southeast-1.prod.aws.tidbcloud.com",
+		"MYSQL_PORT": "4000",
+		"MYSQL_USERNAME": "2zyfNbqhUsWWgrF.root",
+		"MYSQL_DATABASE": "ai_stock",
+		"MYSQL_SSL_MODE": "require"
 	},
 	/**
 	 * 敏感凭证走 wrangler secret（不入库），本地开发用 .dev.vars 提供同名变量：
@@ -94,22 +123,20 @@
 	 * 部署命令：wrangler secret put xxx_API_KEY（其余同理）。详见 README。
 	 */
 	/**
-	 * MySQL（Hyperdrive 绑定）
-	 *
-	 * id 已指向已创建的 Hyperdrive 配置；源库需公网可达并支持 TLS。
-	 * 本地 wrangler dev 强制要求 localConnectionString 或环境变量
-	 * CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE，否则启动即报错。
-	 * 不要在这里写明文连接串（本文件受版本控制）；`npm run dev` 会由
-	 * scripts/wrangler-dev.mjs 从 .dev.vars / .env 的 MYSQL_* 或 DB_* 自动拼好后
-	 * 注入进程环境。报错文案里的 "Postgres" 是通用模板，本项目用 MySQL 即可。
-	 * 直接跑 `npx wrangler dev` 时需自行设置该环境变量；`--remote` 不需要。
+	 * 原 Hyperdrive 绑定已移除：数据库改用 TiDB Cloud，走 MYSQL_* 直连模式（见上方 vars 的 MYSQL_* 配置）。
+	 * 原因：Hyperdrive 的 MySQL 代理对 TiDB Cloud 的 VERIFY_IDENTITY 证书校验支持不确定，
+	 * 直连模式 SSL 配置（MYSQL_SSL_MODE / MYSQL_SSL_CA）完全可控。
+	 * 本地 wrangler dev 不再需要 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE
+	 * 环境变量（scripts/wrangler-dev.mjs 的注入逻辑保留，但无 hyperdrive 段时不会被使用）。
+	 * 若后续需恢复 Hyperdrive，在此段重新填入 binding 与 id 即可，代码 connectionOptions()
+	 * 仍保留 HYPERDRIVE 分支。
 	 */
-	"hyperdrive": [
-		{
-			"binding": "HYPERDRIVE",
-			"id": "b4cf3fc197f64ec380794d378dae75a5"
-		}
-	],
+	// "hyperdrive": [
+	// 	{
+	// 		"binding": "HYPERDRIVE",
+	// 		"id": "b4cf3fc197f64ec380794d378dae75a5"
+	// 	}
+	// ],
 	"queues": {
 		"producers": [
 			{

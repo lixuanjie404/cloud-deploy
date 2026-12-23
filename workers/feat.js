@@ -17,7 +17,7 @@
  * 带 Cache-Control 与数据截止日，明示新鲜度。
  */
 
-import { fetchDaily, fetchPool, fetchHotRank, fetchRankList, fetchName, INDEXES, indexDbCode, stockSecid } from './fetch/eastmoney.js'
+import { fetchDaily, fetchPool, fetchHotRank, fetchRankList, fetchQuoteList, fetchName, INDEXES, indexDbCode, stockSecid } from './fetch/eastmoney.js'
 import { fetchLimitUpReasons } from './fetch/ths.js'
 import { fetchDxxThemes } from './fetch/dxx.js'
 import { getDxxToken } from './fetch/dxx-auth.js'
@@ -503,12 +503,27 @@ async function computeCandidates(limit, date, env, ctx, resolved) {
   specs.push({ code: indexDbCode('000300'), adjust: 'idx' })
   // token 动态获取：账号密码登录（进程内缓存，3 天内不重复登录）
   const dxxPromise = getDxxToken(env).then((token) => fetchDxxThemes(candidates.map((c) => c.code), token, date))
+  // 补涨幅：涨停/炸板池自带涨幅（fetchPool 的 zdp）；热门股入池时不带涨幅，而涨幅榜（clist 前100）
+  // 只覆盖涨幅最高的少数标的，成交额榜（前50）同理——涨幅未进榜的非涨停标的此前 changePct 缺失，
+  // 前端显示 --。用 ulist 批量行情（含 f3 涨幅与 f6 成交额）一次补齐，与日线读表、异动题材并行，不阻塞响应。
+  const needChg = candidates.filter((c) => c.changePct == null && CODE.test(c.code))
+  const quotePromise = needChg.length
+    ? fetchQuoteList(needChg.map((c) => stockSecid(c.code)))
+    : Promise.resolve(new Map())
   let tableData = new Map()
   let names = new Map()
   try {
     ({ bars: tableData, names } = await readBarsWithNames(env, specs, candidates.map((c) => c.code), 90))
   } catch { /* 回退现拉 */ }
   const dxxThemes = await dxxPromise
+  const quotes = await quotePromise
+  for (const c of needChg) {
+    const q = quotes.get(c.code)
+    if (q && q.chgPct != null) {
+      c.changePct = q.chgPct
+      if (c.amount == null && q.amount != null) c.amount = q.amount
+    }
+  }
 
   // 缺失（候选池票几乎都不在表内）→ 后台全量拉取落表；过期 → 后台增量补尾。
   // 本次响应只用表内已有数据，不阻塞；下一次请求（缓存新鲜期已按 pending 缩短）即有值。

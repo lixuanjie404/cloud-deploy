@@ -57,7 +57,9 @@ function ensureTable(conn) {
 async function withTaskDb(env, fn) {
   const opts = connectionOptions(env)
   if (!opts) throw new Error('未配置数据库连接')
-  const conn = await createConnection(opts)
+  // 直连模式返回 { uri, ssl, ... }：uri 必须作为 createConnection 首参，否则 mysql2 不认 uri 键（连到默认 localhost）
+  const { uri, ...rest } = opts
+  const conn = await (uri ? createConnection(uri, rest) : createConnection(opts))
   try {
     await ensureTable(conn)
     return await fn(conn)

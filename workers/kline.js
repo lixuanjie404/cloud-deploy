@@ -31,6 +31,24 @@ function json(body, status = 200, cache = 'no-store') {
   })
 }
 
+/** 构建 SSL 配置：支持 off / require / verify-ca / verify-identity
+ *  - off/disable：不启用 SSL（连本地明文 MySQL 用）
+ *  - require：启用 SSL，不校验证书（无需 CA，TiDB Cloud 快速可用）
+ *  - verify-ca / verify-identity：校验证书，需配合 MYSQL_SSL_CA 提供 CA 证书内容
+ * TiDB Cloud 默认 sslMode=VERIFY_IDENTITY，但 require 模式不校验证书也能连通，无需下载 CA。
+ */
+function buildSsl(env) {
+  const mode = String(env.MYSQL_SSL_MODE || '').trim().toLowerCase()
+  if (!mode || mode === 'off' || mode === 'disable') return undefined
+  // workerd 的 mysql2 要求 ssl 是对象（不能是 true/false），且不支持 rejectUnauthorized。
+  // require / verify-ca / verify-identity 统一返回 {}（启用 SSL + 系统 CA 校验）；
+  // verify-ca / verify-identity 配了 MYSQL_SSL_CA 时返回 { ca } 指定 CA。
+  if (mode === 'verify-ca' || mode === 'verify-identity') {
+    if (env.MYSQL_SSL_CA) return { ca: env.MYSQL_SSL_CA }
+  }
+  return {}
+}
+
 export function connectionOptions(env) {
   if (env.HYPERDRIVE && env.HYPERDRIVE.host) {
     // 逐字段取 mysql2 认识的连接参数。不要整对象展开：wrangler dev 注入的
@@ -47,31 +65,24 @@ export function connectionOptions(env) {
       connectTimeout: 10000,
     }
     // 本地模拟的 Hyperdrive 绑定可能不带库名，用环境变量补上
-    const database = h.database || env.DB_NAME || env.MYSQL_DATABASE
+    const database = h.database || env.MYSQL_DATABASE
     if (database) opts.database = database
     return opts
   }
 
-  const host = env.DB_HOST || env.MYSQL_HOST
+  const host = env.MYSQL_HOST
   if (!host) return null
 
-  const port = Number(env.DB_PORT || env.MYSQL_PORT) || 3306
-  const database = env.DB_NAME || env.MYSQL_DATABASE
-  const uri =
-    'mysql://' +
-    encodeURIComponent(env.DB_USER || env.MYSQL_USERNAME) +
-    ':' +
-    encodeURIComponent(env.DB_PASSWORD || env.MYSQL_PASSWORD) +
-    '@' +
-    host +
-    ':' +
-    port +
-    '/' +
-    database
-
+  // 用对象模式而非 URI：mysql2 的 createConnection(uri, opts) 对 SSL 的传递在部分版本不可靠，
+  // TiDB Cloud 强制 TLS，对象模式（ssl 直接挂在连接参数上）与 sync-dingtalk.mjs 一致，已验证可连通。
+  // 各模块的 connect() 保留 uri 分支兼容 Hyperdrive，无 uri 时直接 createConnection(opts)。
   return {
-    uri,
-    ssl: { rejectUnauthorized: env.DB_SSL_INSECURE !== 'on' },
+    host,
+    port: Number(env.MYSQL_PORT) || 3306,
+    user: env.MYSQL_USERNAME,
+    password: env.MYSQL_PASSWORD,
+    database: env.MYSQL_DATABASE,
+    ssl: buildSsl(env),
     disableEval: true,
     dateStrings: true,
     connectTimeout: 10000,
