@@ -1,0 +1,206 @@
+/**
+ * For more details on how to configure Wrangler, refer to:
+ * https://developers.cloudflare.com/workers/wrangler/configuration/
+ */
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "stock",
+	"main": "workers/index.js",
+	"compatibility_date": "2025-06-20",
+	"compatibility_flags": [
+		"nodejs_compat",
+		"global_fetch_strictly_public"
+	],
+	"assets": {
+		"directory": "./workers/stock"
+	},
+	"observability": {
+		"enabled": true
+	},
+	/**
+	 * 定时任务（workers/cron.js）
+	 * - 5 7 * * 1-5：07:05 UTC ≈ 15:05 北京，周一至周五批量拉日线落表；节假日靠取数返回空自动跳过。
+	 * - 30 9 * * 1-5：09:30 UTC ≈ 17:30 北京，行业板块成交额占比 TOP20 落 sector_share 表。
+	 * - 0 * * * *：每小时拉东财/同花顺/雪球/淘股吧热门人气股落 hot_stock，候选池读表。
+	 * - 10 10 * * 1-5：10:10 UTC ≈ 18:10 北京，收盘日报（含龙虎榜与明日看点）生成并推钉钉。
+	 * - 10 11 * * 1-5：10:11 UTC ≈ 19:10 北京，日报兜底：未推送则重推，龙虎榜未更新则补发。
+	 * 全量灌历史走本地脚本 / runBackfill 导出，定时常态只做增量。
+	 */
+	"triggers": {
+		"crons": ["5 7 * * 1-5", "30 9 * * 1-5", "0 * * * *", "10 10 * * 1-5", "10 11 * * 1-5"]
+	},
+	"vars": {
+		"INDEX_CODES": "000300",
+		"UPSERT_TAIL": "120",
+		"MYSQL_TABLES": "",
+		"LLM_TIMEOUT": "600000",
+		// 仅未知阶段的兜底额度；主分析固定 20000、标的消歧固定 2048（见 workers/analyze/llm.mjs）
+		"LLM_MAX_TOKENS": "8192",
+		"TOOLS_MAX_ROUNDS": "8",
+		// 消息路由 + 类型识别（workers/analyze/route.mjs）：一次 LLM 调用同时产出层级路由与八类消息类型，
+		// 路由输出仍要过 enforceRoute 的层级硬规则；宏观策略据此走七步分支。
+		// 路由输出预算：思考 token 与 JSON 正文共用，推理型通道（如 glm-5.3）需留足，否则 finish=length
+		"ROUTE_MAX_TOKENS": "8192",
+		// 宏观七步：每步工具轮次上限（1–8），防止单步无限循环工具调用
+		"MACRO_TOOLS_MAX_ROUNDS": "4",
+		"ANALYSIS_TASK_TIMEOUT": "0",
+		// 任务级重投上限（0 关闭）：上游 5xx / 断连 / 超时 / 限流导致的失败不直接落 failed，
+		// 每次重投往任务的 progress.retries 追加一条记录，延迟 60s、120s、240s…（上限 15 分钟）后重跑
+		"TASK_MAX_RETRIES": "3",
+		// 联网搜索：zhihu 复用 SEARCH_API_KEY 或 ZHIHU_ACCESS_SECRET；未配置密钥时不向模型暴露 search_web。
+		"SEARCH_PROVIDER": "zhihu",
+		/**
+		 * AI 搜索问答（/api/chat，参考 Cloudflare AI Search Snippets 的 chat-bubble 形态）
+		 * 上游为 Cloudflare AI Search 的 chat/completions 端点（OpenAI 兼容，RAG 检索+生成）。
+		 *   AI_SEARCH_BASE    chat/completions 完整地址
+		 *   AI_SEARCH_MODEL   可选；非空时写入请求体 model，端点会按自身路由策略自动选模型
+		 *   AI_SEARCH_KEY     可选 secret；非空时以 x-ai-search-api-key 头透传（该端点无 key 亦可通）
+		 */
+		"AI_SEARCH_BASE": "https://02d7a6df-3ca6-43f9-9509-5255e85656e3.search.ai.cloudflare.com/chat/completions",
+		"AI_SEARCH_MODEL": "",
+		// 收盘日报：总开关 / 龙虎榜热门股条数 / 其余净买条数 / 明日看点是否调用 LLM / LLM 超时（秒）
+		"REPORT_PUSH": "true",
+		"REPORT_LHB_HOT_TOP": "10",
+		"REPORT_LHB_OTHER_TOP": "5",
+		"REPORT_OUTLOOK_LLM": "true",
+		"REPORT_OUTLOOK_TIMEOUT": "90",
+		/**
+		 * LLM 通道链：逗号分隔的通道 ID，顺序即优先级；第一个失败后自动切下一个。
+		 * 阶段专用链 LLM_CHAIN_<STAGE> 优先于全局链（如 LLM_CHAIN_ROUTE = 路由与类型识别）。
+		 * 可选 ID（技术细节在 workers/analyze/providers.mjs）：
+		 *   cf         —— Cloudflare Workers AI，REST 端点 /ai/run/@cf/google/gemma-4-26b-a4b-it（响应包在 result 下，需 CF_AI_TOKEN）
+		 *   groq       —— Groq openai/gpt-oss-120b（需 GROQ_API_KEY；reasoning_effort=medium + include_reasoning，联网走内置 browser_search 与 search_web 工具）
+		 *   openrouter —— OpenRouter 免费模型（需 OPENROUTER_API_KEY；模型清单见 LLM_OPENROUTER_MODELS）
+		 * 每个通道的 url / key 变量名 / model 全部由配置提供（无模板默认值）：
+		 *   LLM_<ID>_BASE      OpenAI 兼容根地址
+		 *   LLM_<ID>_KEY_ENV   密钥变量名（线上 secret / 本地 .dev.vars），必填
+		 *   LLM_<ID>_MODELS    逗号分隔模型列表，必填
+		 * 三项缺一则跳过该通道。能力特性（如 groq 的 reasoning_effort）由代码模板提供。
+		 */
+		// 全局链：cf（Workers AI REST /ai/run，gemma-4-26b-a4b-it）优先，失败依次降级 openrouter
+		"LLM_CHAIN": "cf,openrouter",
+		// Groq 限流偏紧：仅用于消息路由/分类（route 阶段），不参与主分析/宏观/消歧
+		// 路由与类型识别（stage=route）固定走 groq：路由只需一次无工具 JSON 调用，groq 延迟低
+		"LLM_CHAIN_ROUTE": "groq",
+		"LLM_GROQ_BASE": "https://api.groq.com/openai/v1",
+		"LLM_GROQ_KEY_ENV": "GROQ_API_KEY",
+		"LLM_GROQ_MODELS": "openai/gpt-oss-120b",
+		"LLM_CF_BASE": "https://api.cloudflare.com/client/v4/accounts/40f8233f7324a3734b8ab6b2db2395e6/ai/run",
+		"LLM_CF_KEY_ENV": "CF_AI_TOKEN",
+		"LLM_CF_MODELS": "@cf/google/gemma-4-26b-a4b-it",
+		"LLM_OPENROUTER_BASE": "https://openrouter.ai/api/v1",
+		"LLM_OPENROUTER_KEY_ENV": "OPENROUTER_API_KEY",
+		/**
+		 * 不用 openrouter/free 元路由：它每次请求随机落到池中任意免费模型，工具协议/限流/推理要求都不可控。
+		 * 2026-12-26 重新实测（模板体 = tools + tool_choice:auto + reasoning:{effort:'none'} + max_tokens:64；
+		 * 每项先带模板发一次，400 且与 reasoning 相关时去掉该字段重发一次），按工具调用能力分档排序，
+		 * 同档内保持线上在用模型优先：
+		 *   1   scaledown/toolcall           唯一实测带生产模板体一次成功且实际回吐 tool_calls，工具调用真正可用
+		 *   2-4 nvidia/nemotron-3.5-lightning / 3.5-super-vl / 3-nano-omni   线上在用，模板一次 200 无需重发；
+		 *        工具协议标准、支持 tool_choice，tool_choice:auto 下选择直接回答（tool_calls 为空属 auto 正常行为）
+		 *   5   ~recursive/flint-latest      模板一次 200（接受 reasoning 字段），无需去 reasoning 重发；
+		 *        flint 系不支持 tool_choice，排在标准工具组之后
+		 *   6-7 recursive/flint-v1.1 / prime-intellect/intellect-4   推理强制组：带 reasoning 模板 400，去掉该字段
+		 *        重发后 200（chatOnce 已内置该重试），多花一次请求
+		 *   8   z-ai/glm-5.3                 同属推理强制组，当日 429「Provider returned error」为账号级免费额度
+		 *        状态、非能力问题，保留回退位
+		 * 已移除（本次实测完全失败）：meta/muse-ember-1.1:free（404，免费变体已下线）、
+		 *   nvidia/nemotron-3-ultra-550b-a55b:free（404）；google/gemma-4-31b / gemma-4-26b / particle-1 /
+		 *   ~z-ai/glm-latest 当日两次均 429、协议未实测成功，暂不纳入；liquid/lfm-3-1.7b 仅纯对话无工具，
+		 *   末位由 glm-5.3 取代。
+		 * 注意：免费额度是账号级按天计（free-models-per-day），多列模型不提升吞吐，只提供回退顺序。
+		 */
+		"LLM_OPENROUTER_MODELS": "scaledown/toolcall:free,nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,~recursive/flint-latest:free,recursive/flint-v1.1:free,prime-intellect/intellect-4:free,z-ai/glm-5.3:free",
+		/**
+		 * 数据库（TiDB Cloud，MySQL 协议直连，不走 Hyperdrive）
+		 * 连接串：jdbc:mysql://2zyfNbqhUsWWgrF.root:<PASSWORD>@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/ai_stock?sslMode=VERIFY_IDENTITY
+		 * - MYSQL_HOST / MYSQL_PORT / MYSQL_USERNAME / MYSQL_DATABASE：连接参数（端口 4000 是 TiDB Cloud 默认）
+		 * - MYSQL_SSL_MODE：off / require / verify-ca / verify-identity
+		 *   当前用 require：启用 SSL 但不校验证书，无需配置 CA，快速可用。
+		 *   若后续要严格校验证书，改 verify-identity 并配 MYSQL_SSL_CA（TiDB Cloud 控制台下载 CA）。
+		 * - MYSQL_PASSWORD：密码走 wrangler secret（不进版本控制），部署时 wrangler secret put MYSQL_PASSWORD
+		 */
+		"MYSQL_HOST": "gateway01.ap-southeast-1.prod.aws.tidbcloud.com",
+		"MYSQL_PORT": "4000",
+		"MYSQL_USERNAME": "2zyfNbqhUsWWgrF.root",
+		"MYSQL_DATABASE": "ai_stock",
+		"MYSQL_SSL_MODE": "require"
+	},
+	/**
+	 * 敏感凭证走 wrangler secret（不入库），本地开发用 .dev.vars 提供同名变量：
+	 *   CF_AI_TOKEN        —— Cloudflare API Token（cf 通道调 Workers AI 必需；LLM_CF_KEY_ENV 指向此变量）
+	 *   GROQ_API_KEY       —— Groq Key（可选；未设置则跳过 Groq 通道）
+	 *   OPENROUTER_API_KEY —— OpenRouter Key（可选；未设置则跳过 OpenRouter 通道）
+	 *   XINHUA_KEY      —— 新华财经 MCP Key
+	 *   DXX_USERNAME / DXX_PASSWORD —— duanxianxia 账号（运行时动态登录取 token，见 workers/fetch/dxx-auth.js；不落静态 token 变量）
+	 *   DINGTALK_WEBHOOK —— 钉钉群机器人 Webhook（access_token 地址）
+	 *   DINGTALK_SECRET  —— 钉钉加签密钥（SEC 开头；用关键词模式则设 DINGTALK_KEYWORD）
+	 *   ZHIHU_ACCESS_SECRET —— 知乎 Access Secret（可选；联网搜索用）
+	 *   AI_SEARCH_KEY —— Cloudflare AI Search 密钥（可选；/api/chat 透传 x-ai-search-api-key，不配也能用）
+	 * 部署命令：wrangler secret put xxx_API_KEY（其余同理）。详见 README。
+	 */
+	/**
+	 * 原 Hyperdrive 绑定已移除：数据库改用 TiDB Cloud，走 MYSQL_* 直连模式（见上方 vars 的 MYSQL_* 配置）。
+	 * 原因：Hyperdrive 的 MySQL 代理对 TiDB Cloud 的 VERIFY_IDENTITY 证书校验支持不确定，
+	 * 直连模式 SSL 配置（MYSQL_SSL_MODE / MYSQL_SSL_CA）完全可控。
+	 * 本地 wrangler dev 不再需要 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE
+	 * 环境变量（scripts/wrangler-dev.mjs 的注入逻辑保留，但无 hyperdrive 段时不会被使用）。
+	 * 若后续需恢复 Hyperdrive，在此段重新填入 binding 与 id 即可，代码 connectionOptions()
+	 * 仍保留 HYPERDRIVE 分支。
+	 */
+	// "hyperdrive": [
+	// 	{
+	// 		"binding": "HYPERDRIVE",
+	// 		"id": "b4cf3fc197f64ec380794d378dae75a5"
+	// 	}
+	// ],
+	"queues": {
+		"producers": [
+			{
+				"queue": "catalyst-analysis",
+				"binding": "catalyst_analysis_queue"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "catalyst-analysis",
+				"max_concurrency": 1,
+				"max_batch_size": 1
+			}
+		]
+	}
+	/**
+	 * Smart Placement
+	 * Docs: https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
+	 */
+	// "placement": { "mode": "smart" },
+
+	/**
+	 * Bindings
+	 * Bindings allow your Worker to interact with resources on the Cloudflare Developer Platform, including
+	 * databases, object storage, AI inference, real-time communication and more.
+	 * https://developers.cloudflare.com/workers/runtime-apis/bindings/
+	 */
+
+	/**
+	 * Environment Variables
+	 * https://developers.cloudflare.com/workers/wrangler/configuration/#environment-variables
+	 */
+	// "vars": { "MY_VARIABLE": "production_value" },
+	/**
+	 * Note: Use secrets to store sensitive data.
+	 * https://developers.cloudflare.com/workers/configuration/secrets/
+	 */
+
+	/**
+	 * Static Assets
+	 * https://developers.cloudflare.com/workers/static-assets/binding/
+	 */
+	// "assets": { "directory": "./public/", "binding": "ASSETS" },
+
+	/**
+	 * Service Bindings (communicate between multiple Workers)
+	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
+	 */
+	// "services": [{ "binding": "MY_SERVICE", "service": "my-service" }]
+}
