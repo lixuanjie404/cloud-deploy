@@ -329,13 +329,15 @@ async function stockIntraday (env, code, url) {
 }
 
 /** GET /api/intraday/breadth —— 沪深两市涨跌家数当前快照（东方财富指数 f104/f105/f106）
- *  880005 视图数据源；短线侠 getLiveByStrong 已弃用，改走东财快照。 */
+ *  880005 视图数据源；短线侠 getLiveByStrong 已弃用，改走东财快照。
+ *  快照只有当前值，前端按分钟累积采样画当日走势线，故带上 date（北京时间日历日）供跨日重置。 */
 async function breadth(url) {
   const b = await fetchMarketBreadth()
   if (!b.ok) {
     return json({ ok: false, error: '涨跌家数快照不可用' }, 502)
   }
-  return json({ ok: true, up: b.up, down: b.down, flat: b.flat, source: 'eastmoney' }, 200, 'public, max-age=30, s-maxage=60')
+  const date = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10)
+  return json({ ok: true, up: b.up, down: b.down, flat: b.flat, date, source: 'eastmoney' }, 200, 'public, max-age=30, s-maxage=60')
 }
 
 export async function handleIntradayRequest (request, env, url) {

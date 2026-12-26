@@ -50,7 +50,7 @@ async function disambiguate(pending, event, env, onEvent, options = {}) {
     { role: 'user', content: `待消歧条目：\n${JSON.stringify(items)}` },
   ]
   // 消歧固定用 LLM_CHAIN 最后一个通道（不可单独配置）。原先覆盖 LLM_PROVIDERS 无效：
-  // normalizeProviders 优先读 LLM_CHAIN，实际仍走 openrouter→groq→moma，主分析刚烧完
+  // normalizeProviders 优先读 LLM_CHAIN，实际仍走 cf→openrouter，主分析刚烧完
   // TPM 又来一次。改为覆盖 LLM_CHAIN 本身；链为空/单通道时不改动。
   const ids = parseChain(env.LLM_CHAIN)
   const dEnv = ids.length > 1 ? { ...env, LLM_CHAIN: ids[ids.length - 1] } : env

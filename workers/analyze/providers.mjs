@@ -9,9 +9,9 @@
  *   serverTools  通道服务端内置工具（如 GPT-OSS 的 browser_search），随 tools 一起下发
  *   minimalBody  只发 model/messages/stream
  *   noTools      跳过工具循环，按纯推演处理
+ *   restRun      模型写在 URL 路径（<BASE>/<MODEL>），请求体不带 model，响应取 result 字段
  *
  * 未定义的 ID 使用空能力特性（纯 OpenAI 兼容通道）。
- * 注意：moma 的 thinking 保持 enabled，不得关闭（推理质量优先）。
  */
 
 /**
@@ -58,10 +58,10 @@ export function resolveLimits(base, model, env, id) {
 }
 
 export const PROVIDER_TEMPLATES = {
-  // 移动云：深度思考通道，thinking 必须保持 enabled
-  moma: {
-    extraBody: { max_tokens: 16384, thinking: { type: 'enabled', budget_tokens: 4096 } },
-  },
+  // Cloudflare Workers AI：REST 端点 /ai/run/<model>（模型在路径里，响应包在 result 下，结构与 OpenAI 兼容）。
+  // BASE = https://api.cloudflare.com/client/v4/accounts/<id>/ai/run
+  // KEY_ENV 指向 API token（cf 为该端点所需的 Bearer token）。
+  cf: { restRun: true },
 
   // Groq：GPT-OSS 通道。reasoning_effort 用 low/medium/high（default 仅 Qwen 支持）；
   // reasoning_format 是 Qwen 专属字段，不能与 include_reasoning 同用。

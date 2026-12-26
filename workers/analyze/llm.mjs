@@ -1,7 +1,7 @@
 /**
  * LLM 推演调用（从 catalyst/llm.mjs 平移 + function calls 扩展）
  *
- * 配置：env.LLM_CHAIN —— 逗号分隔的通道 ID（如 moma,openrouter），顺序即优先级；
+ * 配置：env.LLM_CHAIN —— 逗号分隔的通道 ID（如 cf,openrouter），顺序即优先级；
  *       env.LLM_CHAIN_<STAGE> —— 阶段专用链（如 LLM_CHAIN_ROUTE=groq），优先于全局链；
  *   每个 ID 的 base/keyEnv/models 全部来自 LLM_<ID>_BASE / _KEY_ENV / _MODELS（无模板默认值），
  *   能力特性见 providers.mjs 的 PROVIDER_TEMPLATES。三项缺一则跳过该通道。
@@ -55,6 +55,24 @@ const SWITCH_CHANNEL_CODES = new Set([
 export const RETRYABLE_TASK_CODES = new Set([
   'LLM_UPSTREAM', 'LLM_NETWORK', 'LLM_TIMEOUT', 'LLM_RATE_LIMITED', 'LLM_RATE_LIMIT_SKIP',
 ])
+
+/**
+ * 从上游错误响应体提取真实错误信息：优先取 JSON 里的 errors[].message / message，
+ * 退化为原始文本。避免用 base/model/status 前缀淹没上游的实际报错。
+ */
+function upstreamErrorText(bodyText) {
+  const raw = String(bodyText || '').trim()
+  try {
+    const data = JSON.parse(raw)
+    if (data && Array.isArray(data.errors) && data.errors.length) {
+      const msgs = data.errors.map((e) => (e && e.message) || e).filter(Boolean)
+      if (msgs.length) return msgs.join('; ')
+    }
+    if (data && data.message) return String(data.message)
+    if (data && data.error) return typeof data.error === 'string' ? data.error : JSON.stringify(data.error)
+  } catch { /* 非 JSON，用原始文本 */ }
+  return raw
+}
 
 /** HTTP 错误码 → 语义码；400 只有提到 tools 才算「不支持工具」，避免 max_completion_tokens 类 400 双倍烧额度 */
 function httpErrorCode(status, bodyText) {
@@ -242,6 +260,7 @@ function normalizeBrowserProviders(browserProviders) {
  */
 function fromTemplate(id, env) {
   const prefix = 'LLM_' + id.toUpperCase() + '_'
+  const t = PROVIDER_TEMPLATES[id] || {}
   const base = String(env[prefix + 'BASE'] || '').replace(/\/+$/, '')
   const key = resolveKey(env, env[prefix + 'KEY_ENV'])
   const rawModels = env[prefix + 'MODELS']
@@ -250,7 +269,6 @@ function fromTemplate(id, env) {
     console.warn(`[llm] 通道 ${id} 配置不全（需 ${prefix}BASE / ${prefix}KEY_ENV / ${prefix}MODELS），已跳过`)
     return null
   }
-  const t = PROVIDER_TEMPLATES[id] || {}
   return {
     id,
     base,
@@ -261,6 +279,7 @@ function fromTemplate(id, env) {
     serverTools: Array.isArray(t.serverTools) && t.serverTools.length ? t.serverTools : null,
     minimalBody: t.minimalBody === true,
     noTools: t.noTools === true,
+    restRun: t.restRun === true,
   }
 }
 
@@ -317,7 +336,7 @@ export function normalizeProviders(env, browserProviders, stage) {
 function pickChannels(env, browserProviders, stage) {
   const channels = []
   for (const p of normalizeProviders(env, browserProviders, stage)) {
-    for (const model of p.models) channels.push({ id: p.id || null, base: p.base, key: p.key, model, extraBody: p.extraBody, headers: p.headers, serverTools: p.serverTools, minimalBody: p.minimalBody, noTools: p.noTools })
+    for (const model of p.models) channels.push({ id: p.id || null, base: p.base, key: p.key, model, extraBody: p.extraBody, headers: p.headers, serverTools: p.serverTools, minimalBody: p.minimalBody, noTools: p.noTools, restRun: p.restRun === true })
   }
   return channels
 }
@@ -492,6 +511,9 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
   }
   // extraBody 最后合并：可注入 provider 专有能力（如 glm 的 thinking）
   if (ch.extraBody) Object.assign(body, ch.extraBody)
+  // REST /ai/run/<model> 端点从 URL 识别模型，请求体不带 model 字段
+  if (ch.restRun) delete body.model
+  const endpointUrl = ch.restRun ? `${ch.base}/${ch.model}` : ch.base + '/chat/completions'
 
   const t0 = Date.now()
   const traceBase = {
@@ -567,7 +589,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
         headers[k] = String(v).replace(/\{timestamp\}/g, sec)
       }
     }
-    return fetch(ch.base + '/chat/completions', {
+    return fetch(endpointUrl, {
       method: 'POST',
       headers,
       body: lastRequestBody,
@@ -592,7 +614,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
         console.log('[llm:call]', ch.model, '去掉 reasoning 重发 status=' + res.status)
       } else {
         if (limited) observeRateLimit(key, res.status, res.headers, text)
-        const err = new Error(`${ch.base} ${ch.model} HTTP ${res.status}: ${text}`)
+        const err = new Error(upstreamErrorText(text))
         err.status = res.status
         const code = httpErrorCode(res.status, text)
         if (code) err.code = code
@@ -602,7 +624,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
     if (!res.ok) {
       const bodyText = (await res.text()).slice(0, 500)
       if (limited) observeRateLimit(key, res.status, res.headers, bodyText)
-      const err = new Error(`${ch.base} ${ch.model} HTTP ${res.status}: ${bodyText}`)
+      const err = new Error(upstreamErrorText(bodyText))
       err.status = res.status
       const code = httpErrorCode(res.status, bodyText)
       if (code) err.code = code
@@ -638,7 +660,9 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
         _model: s.model || ch.model, reasoning: s.reasoningText, usage: s.usage,
       }
     }
-    const data = await res.json()
+    const raw = await res.json()
+    // /ai/run 的成功响应把 OpenAI 结构包在 result 下：{ result: {...}, success: true, errors: [] }
+    const data = ch.restRun && raw && raw.result ? raw.result : raw
     const choice0 = data && data.choices && data.choices[0]
     const message = (choice0 && choice0.message) || {}
     const reasoning = message.reasoning_content || message.reasoning || ''
@@ -713,7 +737,7 @@ async function chatOnce(ch, messages, tools, env, toolChoice, onEvent, meta = {}
           error: String(failure.message || failure),
           request: {
             method: 'POST',
-            url: ch.base + '/chat/completions',
+            url: endpointUrl,
             headers: replayHeaders,
             body: lastRequestBody,
           },
@@ -762,7 +786,7 @@ export async function chatJson(messages, env, isValid, onEvent, meta = {}, optio
         return { parsed, model: msg._model }
       } catch (err) {
         if (err.code === 'TASK_DEADLINE') throw err
-        lastErr = `${ch.base} ${ch.model}: ${String(err.message || err).slice(0, 500)}`
+        lastErr = `${String(err.message || err).slice(0, 500)} [${ch.base} ${ch.model}]`
         lastErrCode = String(err.code || '')
         // 限流/预算/上游 5xx/断连类错误原地重试只会白等，直接切下一通道
         if (SWITCH_CHANNEL_CODES.has(lastErrCode)) break
@@ -944,7 +968,7 @@ export async function chatWithTools(messages, env, opt = {}) {
         }
       } catch (err) {
         if (err.code === 'TASK_DEADLINE') throw err
-        lastErr = `${ch.base} ${ch.model}: ${String(err.message || err).slice(0, 500)}`
+        lastErr = `${String(err.message || err).slice(0, 500)} [${ch.base} ${ch.model}]`
         lastErrCode = String(err.code || '')
         // 限流/预算/上游 5xx/断连类错误原地重试只会白等，直接切下一通道
         if (SWITCH_CHANNEL_CODES.has(lastErrCode)) break

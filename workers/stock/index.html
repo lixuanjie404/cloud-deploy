@@ -265,7 +265,7 @@
 
       .content {
           flex: 1;
-          padding: 24px 6vw 32px;
+          padding: 12px 3vw 16px;
           display: grid;
           grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
           gap: 16px;
@@ -498,50 +498,62 @@
           display: none;
       }
 
-      .progress-chart {
+      .progress-chart-wrap {
+          position: relative;
           width: 100%;
-          height: 260px;
-          margin-top: 18px;
+          /* 总高与「无」视图便签块对齐（便签：margin 16 + 边框 2 + 内容约 200），切换视图不撑高页面 */
+          height: 200px;
+          margin-top: 16px;
           border: 1px solid var(--timeline-border);
           border-radius: 6px;
           background: var(--card);
       }
 
+      .progress-chart-wrap.is-hidden,
       .progress-chart.is-hidden,
       .progress-summary.is-hidden {
           display: none;
       }
 
+      .progress-chart {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+      }
+
+      /* 摘要作为图内浮层，不额外占高度 */
       .progress-summary {
-          display: grid;
-          grid-template-columns: auto 1fr;
+          position: absolute;
+          top: 8px;
+          left: 10px;
+          right: 10px;
+          z-index: 2;
+          display: flex;
           align-items: baseline;
-          column-gap: 12px;
-          row-gap: 4px;
-          margin-top: 18px;
-          padding: 18px 20px;
+          gap: 10px;
+          padding: 5px 10px;
           border: 1px solid var(--timeline-border);
           border-left: 3px solid var(--accent);
-          border-radius: 6px;
-          background: var(--accent-soft);
+          border-radius: 4px;
+          background: var(--card);
       }
 
       .progress-summary-label {
           color: var(--muted);
-          font-size: 12px;
+          font-size: 11px;
       }
 
       .progress-summary strong {
           color: var(--accent);
-          font-size: 30px;
+          font-size: 18px;
           font-weight: 650;
           letter-spacing: -0.04em;
       }
 
       .progress-summary-status {
-          grid-column: 1 / -1;
           color: var(--muted);
-          font-size: 11px;
+          font-size: 10px;
       }
 
       .iframe-wrap.is-collapsed {
@@ -1341,7 +1353,7 @@
           }
 
           .content {
-              padding: 28px 6vw 48px;
+              padding: 14px 3vw 24px;
           }
 
           .hero-card {
@@ -1690,6 +1702,311 @@
           opacity: 1;
           color: var(--accent);
       }
+      /* ========== AI 智能问答：chat bubble 入口 ========== */
+      .ai-chat-root {
+          position: fixed;
+          right: 24px;
+          bottom: 24px;
+          z-index: 2000;
+      }
+      /* 展开式聊天窗口：默认收起，加 .is-open 显示 */
+      .ai-chat-window {
+          position: absolute;
+          right: 0;
+          bottom: 64px;
+          display: flex;
+          flex-direction: column;
+          width: min(420px, calc(100vw - 48px));
+          height: min(560px, 78vh);
+          background: var(--card);
+          border-radius: 14px;
+          box-shadow: var(--shadow), 0 12px 40px rgba(0, 0, 0, 0.18);
+          overflow: hidden;
+          opacity: 0;
+          visibility: hidden;
+          pointer-events: none;
+          transform: translateY(8px) scale(0.98);
+          transition: opacity 0.18s ease-out, transform 0.18s ease-out, visibility 0.18s;
+      }
+      .ai-chat-window.is-open {
+          opacity: 1;
+          visibility: visible;
+          pointer-events: auto;
+          transform: none;
+      }
+      /* 浮动气泡按钮 */
+      .ai-chat-fab {
+          position: relative;
+          width: 56px;
+          height: 56px;
+          border: none;
+          border-radius: 50%;
+          background: #F6821F;
+          color: #fff;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          box-shadow: 0 8px 24px rgba(246, 130, 31, 0.35), 0 2px 6px rgba(0, 0, 0, 0.18);
+          transition: transform 0.18s ease-out, box-shadow 0.18s ease-out, background 0.18s;
+      }
+      .ai-chat-fab:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 12px 28px rgba(246, 130, 31, 0.42), 0 3px 8px rgba(0, 0, 0, 0.2);
+      }
+      .ai-chat-fab:active { transform: scale(0.96); }
+      .ai-chat-fab:focus-visible {
+          outline: 2px solid #F6821F;
+          outline-offset: 3px;
+      }
+      /* 图标：默认显示聊天气泡，展开后切换为关闭 X */
+      .ai-chat-fab-icon {
+          width: 24px;
+          height: 24px;
+          position: absolute;
+          transition: opacity 0.16s ease-out, transform 0.2s ease-out;
+      }
+      .ai-chat-fab-icon--close {
+          opacity: 0;
+          transform: rotate(-90deg) scale(0.8);
+      }
+      .ai-chat-fab.is-open {
+          background: #3a3a3a;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+      }
+      .ai-chat-fab.is-open .ai-chat-fab-icon--open {
+          opacity: 0;
+          transform: rotate(90deg) scale(0.8);
+      }
+      .ai-chat-fab.is-open .ai-chat-fab-icon--close {
+          opacity: 1;
+          transform: rotate(0) scale(1);
+      }
+      /* 气泡呼吸提示，吸引注意 */
+      .ai-chat-fab::before {
+          content: '';
+          position: absolute;
+          inset: 0;
+          border-radius: 50%;
+          box-shadow: 0 0 0 0 var(--accent);
+          animation: ai-chat-pulse 2.4s ease-out infinite;
+      }
+      .ai-chat-fab.is-open::before { animation: none; }
+      @keyframes ai-chat-pulse {
+          0%   { box-shadow: 0 0 0 0 rgba(246, 130, 31, 0.45); }
+          70%  { box-shadow: 0 0 0 16px rgba(246, 130, 31, 0); }
+          100% { box-shadow: 0 0 0 0 rgba(246, 130, 31, 0); }
+      }
+      .ai-chat-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 12px 16px;
+          border-bottom: 1px solid var(--timeline-border);
+          background: var(--topbar-bg);
+      }
+      .ai-chat-title {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 14px;
+          font-weight: 600;
+          color: var(--text);
+      }
+      .ai-chat-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: var(--accent);
+          box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+      .ai-chat-sub {
+          font-weight: 400;
+          color: var(--muted);
+          font-size: 12px;
+      }
+      .ai-chat-close {
+          border: none;
+          background: transparent;
+          color: var(--muted);
+          font-size: 16px;
+          cursor: pointer;
+          padding: 4px 8px;
+          border-radius: 6px;
+          line-height: 1;
+      }
+      .ai-chat-close:hover {
+          background: var(--menu-item-bg);
+          color: var(--text);
+      }
+      .ai-chat-body {
+          flex: 1;
+          overflow-y: auto;
+          padding: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+          scroll-behavior: smooth;
+      }
+      .ai-chat-msg {
+          display: flex;
+          gap: 8px;
+          max-width: 92%;
+      }
+      .ai-chat-msg--user {
+          align-self: flex-end;
+          flex-direction: row-reverse;
+      }
+      .ai-chat-bubble {
+          padding: 10px 14px;
+          border-radius: 12px;
+          line-height: 1.7;
+          font-size: 13px;
+          word-break: break-word;
+          overflow-wrap: anywhere;
+      }
+      .ai-chat-msg--assistant .ai-chat-bubble {
+          background: var(--timeline-slot-bg);
+          border: 1px solid var(--timeline-border);
+          border-top-left-radius: 4px;
+          color: var(--text);
+      }
+      .ai-chat-msg--user .ai-chat-bubble {
+          background: var(--accent);
+          color: #fff;
+          border-top-right-radius: 4px;
+      }
+      /* 助手气泡内的轻量 markdown */
+      .ai-chat-bubble h1, .ai-chat-bubble h2, .ai-chat-bubble h3, .ai-chat-bubble h4 {
+          margin: 10px 0 6px;
+          font-size: 15px;
+          line-height: 1.4;
+      }
+      .ai-chat-bubble h1 { font-size: 16px; }
+      .ai-chat-bubble p { margin: 6px 0; }
+      .ai-chat-bubble ul, .ai-chat-bubble ol { margin: 6px 0; padding-left: 20px; }
+      .ai-chat-bubble li { margin: 3px 0; }
+      .ai-chat-bubble code {
+          font-family: "SF Mono", "Cascadia Code", "Consolas", monospace;
+          font-size: 12.5px;
+          background: var(--accent-soft);
+          padding: 1px 5px;
+          border-radius: 4px;
+          color: var(--accent);
+      }
+      .ai-chat-bubble pre {
+          background: var(--timeline-role-bg);
+          border: 1px solid var(--timeline-border);
+          border-radius: 8px;
+          padding: 10px 12px;
+          overflow-x: auto;
+          margin: 8px 0;
+      }
+      .ai-chat-bubble pre code {
+          background: transparent;
+          padding: 0;
+          color: var(--text);
+      }
+      .ai-chat-bubble a {
+          color: var(--accent);
+          text-decoration: none;
+          border-bottom: 1px solid var(--accent-soft);
+      }
+      .ai-chat-bubble a:hover { border-bottom-color: var(--accent); }
+      .ai-chat-bubble blockquote {
+          margin: 8px 0;
+          padding: 4px 12px;
+          border-left: 3px solid var(--accent);
+          color: var(--muted);
+      }
+      .ai-chat-bubble table {
+          border-collapse: collapse;
+          margin: 8px 0;
+          font-size: 13px;
+      }
+      .ai-chat-bubble th, .ai-chat-bubble td {
+          border: 1px solid var(--timeline-border);
+          padding: 4px 8px;
+      }
+      /* 参考来源 */
+      .ai-chat-sources {
+          margin-top: 8px;
+          padding-top: 8px;
+          border-top: 1px dashed var(--timeline-border);
+          font-size: 12px;
+          color: var(--muted);
+      }
+      .ai-chat-sources a {
+          display: block;
+          color: var(--accent);
+          text-decoration: none;
+          margin: 2px 0;
+          border-bottom: none;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+      }
+      /* 流式光标与加载态 */
+      .ai-chat-cursor::after {
+          content: '▍';
+          color: var(--accent);
+          animation: ai-chat-blink 1s steps(2) infinite;
+          margin-left: 1px;
+      }
+      @keyframes ai-chat-blink {
+          0%, 50% { opacity: 1; }
+          51%, 100% { opacity: 0; }
+      }
+      .ai-chat-typing {
+          color: var(--muted);
+          font-style: italic;
+      }
+      .ai-chat-foot {
+          display: flex;
+          gap: 8px;
+          padding: 12px 16px;
+          border-top: 1px solid var(--timeline-border);
+          background: var(--topbar-bg);
+      }
+      .ai-chat-input {
+          flex: 1;
+          resize: none;
+          border: 1px solid var(--timeline-border);
+          border-radius: 8px;
+          padding: 10px 12px;
+          font-family: inherit;
+          font-size: 13px;
+          color: var(--text);
+          background: var(--card);
+          line-height: 1.5;
+          max-height: 120px;
+          outline: none;
+          transition: border-color 0.15s;
+      }
+      .ai-chat-input:focus {
+          border-color: var(--accent);
+      }
+      .ai-chat-send {
+          border: none;
+          border-radius: 8px;
+          padding: 0 18px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          background: var(--accent);
+          color: #fff;
+          transition: opacity 0.15s;
+          white-space: nowrap;
+      }
+      .ai-chat-send:hover { opacity: 0.88; }
+      .ai-chat-send:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+      }
+      @media (max-width: 560px) {
+          .ai-chat-root { right: 16px; bottom: 16px; }
+          .ai-chat-window { width: calc(100vw - 32px); height: 72vh; bottom: 68px; }
+      }
 </style>
 </head>
 <body class="main-body">
@@ -1821,11 +2138,13 @@
                短线侠（duanxianxia.cn/web/amount）数据源已弃用 -->
           <iframe src="/amount.html" id="amount" name="amount" width="100%" height="280" title="量能图表"></iframe>
         </div>
-        <div class="progress-chart is-hidden" id="advancersChart" aria-label="880005走势"></div>
-        <div class="progress-summary is-hidden" id="advancersSummary" aria-live="polite">
-          <span class="progress-summary-label">880005</span>
-          <strong id="advancersValue">--</strong>
-          <span class="progress-summary-status" id="advancersStatus">正在同步 qxlive 数据</span>
+        <div class="progress-chart-wrap is-hidden" id="advancersView">
+          <div class="progress-chart" id="advancersChart" aria-label="880005走势"></div>
+          <div class="progress-summary" id="advancersSummary" aria-live="polite">
+            <span class="progress-summary-label">880005</span>
+            <strong id="advancersValue">--</strong>
+            <span class="progress-summary-status" id="advancersStatus">正在采集快照数据</span>
+          </div>
         </div>
       </div>
       <div class="progress-note is-hidden" id="progressNote" aria-live="polite">
@@ -2050,6 +2369,32 @@
   </div>
 </div>
 
+<!-- AI 智能问答：chat bubble 入口（右下角浮动气泡），点击展开聊天窗口，流式回答 -->
+<div class="ai-chat-root">
+  <div class="ai-chat-window" id="aiChatWindow" role="dialog" aria-label="智能问答" aria-modal="false">
+    <div class="ai-chat-head">
+      <div class="ai-chat-title">
+        <span class="ai-chat-dot"></span>智能问答
+        <small class="ai-chat-sub">信息检索 · 流式回答</small>
+      </div>
+      <button type="button" class="ai-chat-close" id="aiChatClose" title="收起 (Esc)">✕</button>
+    </div>
+    <div class="ai-chat-body" id="aiChatMessages" aria-live="polite">
+      <div class="ai-chat-msg ai-chat-msg--assistant">
+        <div class="ai-chat-bubble">你好，我是智能问答助手。点击下方气泡或输入问题即可检索信息并给出回答，支持多轮追问。</div>
+      </div>
+    </div>
+    <div class="ai-chat-foot">
+      <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="输入问题，Enter 发送，Shift+Enter 换行"></textarea>
+      <button type="button" class="ai-chat-send" id="aiChatSend" title="发送 (Enter)">发送</button>
+    </div>
+  </div>
+  <button type="button" class="ai-chat-fab" id="aiChatFab" title="智能问答 (6)" aria-label="智能问答" aria-expanded="false">
+    <svg class="ai-chat-fab-icon ai-chat-fab-icon--open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+    <svg class="ai-chat-fab-icon ai-chat-fab-icon--close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg>
+  </button>
+</div>
+
 <script>
   // ========== 工作流程面板：底部固定详情区（零遮挡） ==========
   var wfDetail = document.getElementById('wfDetail')
@@ -2140,6 +2485,7 @@
     '3': function() { $('#yidong').trigger('click') },
     '4': function() { $('#ztlive').trigger('click') },
     '5': function() { $('#fupan').trigger('click') },
+    '6': function() { openAiChat() },
     '?': function() { showShortcutsHelp() }
   }
 
@@ -2148,7 +2494,7 @@
       type: 1,
       title: '快捷键',
       area: ['320px', 'auto'],
-      content: '<div style="padding:16px;line-height:2;"><strong>常用快捷键：</strong><br>1 - 快讯<br>2 - 竞价数据<br>3 - 异动监控<br>4 - 实时监控<br>5 - 涨停分析<br>? - 显示此帮助<br><br><em>Ctrl+Shift+D - 切换深色模式</em></div>'
+      content: '<div style="padding:16px;line-height:2;"><strong>常用快捷键：</strong><br>1 - 快讯<br>2 - 竞价数据<br>3 - 异动监控<br>4 - 实时监控<br>5 - 涨停分析<br>6 - 智能问答<br>? - 显示此帮助<br><br><em>Ctrl+Shift+D - 切换深色模式</em></div>'
     })
   }
 
@@ -2283,6 +2629,7 @@
   let progressModeButtons = $('.progress-mode-button')
   let progressContent = $('#progressContent')
   let amountFrame = $('#amountFrame')
+  let advancersView = $('#advancersView')
   let advancersChart = $('#advancersChart')
   let advancersSummary = $('#advancersSummary')
   let advancersValue = $('#advancersValue')
@@ -2291,8 +2638,9 @@
   let progressStorageKey = 'stock_progress_mode'
   let advancersTimer
   let advancersChartInstance
-  let latestAdvancersData
-  let previousAdvancersSeries
+  // 880005 快照只有当前值，按分钟累积采样画当日走势线
+  let advancersSamples = []
+  let advancersSampleDate = ''
   let intradayAxis = buildIntradayAxis()
 
   function buildIntradayAxis() {
@@ -2342,8 +2690,8 @@
   }
 
   function renderAdvancersChart(data) {
-    latestAdvancersData = data
-    // 短线侠 getLiveByStrong 已弃用，880005 改走东方财富涨跌家数快照（/api/intraday/breadth）
+    // 短线侠 getLiveByStrong 已弃用，880005 改走东方财富涨跌家数快照（/api/intraday/breadth）。
+    // 快照只有当前值，前端按分钟累积采样，画出当日上涨家数走势线。
     if (!data || !data.ok) {
       advancersStatus.text('涨跌家数快照不可用')
       return
@@ -2355,6 +2703,27 @@
     advancersValue.text(up.toLocaleString('zh-CN'))
     advancersStatus.text('来自东财快照 · 涨 ' + up + ' / 跌 ' + down + ' / 平 ' + flat)
 
+    // 跨日重置采样（响应带北京时间日期）
+    const date = data.date || ''
+    if (date && date !== advancersSampleDate) {
+      advancersSamples = []
+      advancersSampleDate = date
+    }
+
+    // 按分钟去重采样：同一分钟多次轮询只保留最后一点
+    const now = new Date()
+    const stamp = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0')
+    const last = advancersSamples[advancersSamples.length - 1]
+    if (last && last.time === stamp) {
+      last.up = up
+      last.down = down
+      last.flat = flat
+    } else {
+      advancersSamples.push({ time: stamp, up, down, flat })
+      // 只保留当日窗口（上午 09:30-11:30 + 下午 13:00-15:00，约 240 分钟）
+      if (advancersSamples.length > 260) advancersSamples.splice(0, advancersSamples.length - 260)
+    }
+
     if (!advancersChartInstance) {
       advancersChartInstance = echarts.init(advancersChart[0])
     }
@@ -2362,16 +2731,25 @@
     const advDark = document.documentElement.getAttribute('data-theme') === 'dark'
     const upColor = advDark ? '#5fb98a' : '#2f8f6b'
     const downColor = advDark ? '#e0625a' : '#d2453a'
-    const flatColor = advDark ? '#8a918b' : '#9aa09a'
 
     advancersChartInstance.setOption({
       animation: false,
-      grid: { left: 12, right: 12, top: 18, bottom: 24, containLabel: true },
-      tooltip: { trigger: 'axis' },
+      grid: { left: 12, right: 12, top: 44, bottom: 22, containLabel: true },
+      tooltip: {
+        trigger: 'axis',
+        formatter: function (params) {
+          if (!params.length) return ''
+          const p = params[0]
+          const s = advancersSamples[p.dataIndex]
+          if (!s) return p.axisValue
+          return p.axisValue + '<br/>涨 ' + s.up + ' · 跌 ' + s.down + ' · 平 ' + s.flat
+        }
+      },
       xAxis: {
         type: 'category',
-        data: ['上涨', '下跌', '平盘'],
-        axisLabel: { color: '#8a918b', fontSize: 10 },
+        boundaryGap: false,
+        data: advancersSamples.map(function (s) { return s.time }),
+        axisLabel: { color: '#8a918b', fontSize: 10, hideOverlap: true },
         axisLine: { lineStyle: { color: '#dfe4de' } }
       },
       yAxis: {
@@ -2379,16 +2757,27 @@
         axisLabel: { color: '#8a918b', fontSize: 10 },
         splitLine: { lineStyle: { color: '#edf0ec' } }
       },
-      series: [{
-        name: '家数',
-        type: 'bar',
-        data: [
-          { value: up, itemStyle: { color: upColor } },
-          { value: down, itemStyle: { color: downColor } },
-          { value: flat, itemStyle: { color: flatColor } }
-        ],
-        barWidth: '40%'
-      }]
+      series: [
+        {
+          name: '上涨',
+          type: 'line',
+          data: advancersSamples.map(function (s) { return s.up }),
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 2.2, color: upColor },
+          itemStyle: { color: upColor },
+          areaStyle: { color: advDark ? 'rgba(95, 185, 138, 0.14)' : 'rgba(47, 143, 107, 0.12)' }
+        },
+        {
+          name: '下跌',
+          type: 'line',
+          data: advancersSamples.map(function (s) { return s.down }),
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.4, color: downColor },
+          itemStyle: { color: downColor }
+        }
+      ]
     }, true)
   }
 
@@ -2415,8 +2804,7 @@
     progressModeButtons.filter('[data-progress-mode="' + selectedMode + '"]').addClass('is-active').attr('aria-pressed', 'true')
     progressContent.toggleClass('is-empty', selectedMode === 'none')
     amountFrame.toggleClass('is-collapsed', selectedMode !== 'amount')
-    advancersChart.toggleClass('is-hidden', selectedMode !== 'advancers')
-    advancersSummary.toggleClass('is-hidden', selectedMode !== 'advancers')
+    advancersView.toggleClass('is-hidden', selectedMode !== 'advancers')
     progressNote.toggleClass('is-hidden', selectedMode !== 'none')
     if (selectedMode === 'none') {
       // 隐藏时无法量高度，切回可见后重算居中；顺便重置停留计时
@@ -4991,6 +5379,265 @@
   })
   window.addEventListener('resize', function () {
     if ($('#catalystDialog').hasClass('show')) placeCatDialog()
+  })
+
+  // ========== AI 智能问答：chat bubble 入口，流式回答 ==========
+  var aiChatHistory = []        // 多轮上下文：[{role, content}]
+  var aiChatBusy = false
+  var aiChatWindow = document.getElementById('aiChatWindow')
+  var aiChatFab = document.getElementById('aiChatFab')
+  var aiChatMessages = document.getElementById('aiChatMessages')
+  var aiChatInput = document.getElementById('aiChatInput')
+  var aiChatSend = document.getElementById('aiChatSend')
+
+  function openAiChat () {
+    aiChatWindow.classList.add('is-open')
+    aiChatFab.classList.add('is-open')
+    aiChatFab.setAttribute('aria-expanded', 'true')
+    aiChatInput.focus()
+    aiChatScrollBottom()
+  }
+  function closeAiChat () {
+    if (aiChatBusy) return
+    aiChatWindow.classList.remove('is-open')
+    aiChatFab.classList.remove('is-open')
+    aiChatFab.setAttribute('aria-expanded', 'false')
+  }
+
+  // 轻量 markdown 渲染：先转义 HTML 防注入，再按行解析块级 + 行内格式
+  function renderAiChatMarkdown (src) {
+    if (!src) return ''
+    var esc = function (s) {
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    }
+    var text = esc(src)
+    // 代码块 ```lang\n...``` 抽成占位，避免被行内规则破坏
+    var blocks = []
+    text = text.replace(/```(\w*)\n?([\s\S]*?)```/g, function (_, lang, code) {
+      var idx = blocks.length
+      blocks.push('<pre><code>' + code.replace(/\n$/, '') + '</code></pre>')
+      return '\u0000BLOCK' + idx + '\u0000'
+    })
+    // 行内：代码、粗体、斜体、链接
+    text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+
+    // 按行解析块级
+    var lines = text.split('\n')
+    var html = []
+    var inList = false
+    var inOl = false
+    var para = []
+    function flushPara () {
+      if (para.length) {
+        html.push('<p>' + para.join('<br>') + '</p>')
+        para = []
+      }
+    }
+    function closeList () {
+      if (inList) { html.push('</ul>'); inList = false }
+      if (inOl) { html.push('</ol>'); inOl = false }
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i]
+      var m
+      if ((m = line.match(/^\u0000BLOCK(\d+)\u0000$/))) {
+        flushPara(); closeList()
+        html.push(blocks[+m[1]])
+        continue
+      }
+      if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
+        flushPara(); closeList()
+        var level = m[1].length
+        html.push('<h' + level + '>' + m[2] + '</h' + level + '>')
+        continue
+      }
+      if ((m = line.match(/^&gt;\s?(.*)$/))) {
+        flushPara(); closeList()
+        html.push('<blockquote>' + m[1] + '</blockquote>')
+        continue
+      }
+      if ((m = line.match(/^[-*]\s+(.*)$/))) {
+        flushPara()
+        if (inOl) { html.push('</ol>'); inOl = false }
+        if (!inList) { html.push('<ul>'); inList = true }
+        html.push('<li>' + m[1] + '</li>')
+        continue
+      }
+      if ((m = line.match(/^\d+[.)]\s+(.*)$/))) {
+        flushPara()
+        if (inList) { html.push('</ul>'); inList = false }
+        if (!inOl) { html.push('<ol>'); inOl = true }
+        html.push('<li>' + m[1] + '</li>')
+        continue
+      }
+      if (line.trim() === '') { flushPara(); closeList(); continue }
+      para.push(line)
+    }
+    flushPara(); closeList()
+    return html.join('\n')
+  }
+
+  function aiChatScrollBottom () {
+    aiChatMessages.scrollTop = aiChatMessages.scrollHeight
+  }
+
+  function aiChatAppend (role, html, cls) {
+    var wrap = document.createElement('div')
+    wrap.className = 'ai-chat-msg ai-chat-msg--' + role
+    var bubble = document.createElement('div')
+    bubble.className = 'ai-chat-bubble'
+    if (cls) bubble.className += ' ' + cls
+    bubble.innerHTML = html
+    wrap.appendChild(bubble)
+    aiChatMessages.appendChild(wrap)
+    aiChatScrollBottom()
+    return bubble
+  }
+
+  function aiChatText (role, text) {
+    return aiChatAppend(role, renderAiChatMarkdown(text))
+  }
+
+  // 流式发送：把完整历史交给 /api/chat，逐字渲染助手回答
+  function sendAiChat () {
+    var q = aiChatInput.value.trim()
+    if (!q || aiChatBusy) return
+    aiChatBusy = true
+    aiChatSend.disabled = true
+
+    aiChatText('user', q)
+    aiChatHistory.push({ role: 'user', content: q })
+    aiChatInput.value = ''
+    aiChatInput.style.height = 'auto'
+
+    var bubble = aiChatAppend('assistant', '<span class="ai-chat-typing">正在检索…</span>', 'ai-chat-cursor')
+    var body = bubble.querySelector('.ai-chat-cursor') || bubble
+    body.innerHTML = '<span class="ai-chat-typing">正在检索…</span>'
+
+    fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: aiChatHistory, stream: true })
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.json().catch(function () { return {} }).then(function (d) {
+          throw new Error(d.error || ('HTTP ' + res.status))
+        })
+      }
+      if (!res.body) throw new Error('响应无流式数据')
+      var reader = res.body.getReader()
+      var decoder = new TextDecoder('utf-8')
+      var buffer = ''
+      var acc = ''
+      var sources = []
+      var curEvent = ''   // SSE 事件类型：chunks（来源）/ message（回答分片）
+
+      function pump () {
+        return reader.read().then(function (chunk) {
+          if (chunk.done) { finish(); return }
+          buffer += decoder.decode(chunk.value, { stream: true })
+          var lines = buffer.split('\n')
+          buffer = lines.pop() // 保留未完整的末行
+          for (var i = 0; i < lines.length; i++) {
+            var raw = lines[i]
+            var line = raw.trim()
+            if (line.startsWith('event:')) { curEvent = line.slice(6).trim(); continue }
+            if (!line || !line.startsWith('data:')) continue
+            var data = line.slice(5).trim()
+            if (data === '[DONE]') { finish(); return }
+            var obj
+            try { obj = JSON.parse(data) } catch { continue }
+            // 来源引用：chunks 事件回传数组，或分片对象自带 chunks 字段
+            var srcArr = null
+            if (curEvent === 'chunks' && Array.isArray(obj)) srcArr = obj
+            else if (Array.isArray(obj.chunks) && obj.chunks.length) srcArr = obj.chunks
+            if (srcArr && srcArr.length) {
+              sources = srcArr.map(function (s) {
+                var item = s.item || {}
+                return {
+                  title: (item.metadata && item.metadata.title) || s.text || (item.key || ''),
+                  url: item.key || '',
+                  snippet: s.text || '',
+                }
+              })
+            }
+            var delta = obj.choices && obj.choices[0] && obj.choices[0].delta
+            if (delta && delta.content) {
+              acc += delta.content
+              body.innerHTML = renderAiChatMarkdown(acc)
+              aiChatScrollBottom()
+            }
+          }
+          return pump()
+        })
+      }
+
+      var finished = false
+      function finish () {
+        if (finished) return
+        finished = true
+        aiChatBusy = false
+        aiChatSend.disabled = false
+        // 收尾：去光标类，补来源
+        bubble.classList.remove('ai-chat-cursor')
+        body.innerHTML = renderAiChatMarkdown(acc)
+        if (acc.trim()) {
+          aiChatHistory.push({ role: 'assistant', content: acc })
+        }
+        if (sources.length) {
+          var srcHtml = '<div class="ai-chat-sources">参考来源：' +
+            sources.slice(0, 5).map(function (s) {
+              var title = s.title || s.snippet || (s.url || '').replace(/^https?:\/\//, '')
+              var url = s.url || ''
+              return url ? '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + escHtml(title) + '</a>'
+                         : '<span>' + escHtml(title) + '</span>'
+            }).join('') + '</div>'
+          body.insertAdjacentHTML('beforeend', srcHtml)
+        }
+        aiChatScrollBottom()
+      }
+
+      function escHtml (s) {
+        return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      }
+
+      return pump().catch(finish)
+    }).catch(function (err) {
+      aiChatBusy = false
+      aiChatSend.disabled = false
+      bubble.classList.remove('ai-chat-cursor')
+      body.innerHTML = '<span style="color:var(--muted)">回答失败：' + escHtml(err.message) + '</span>'
+      aiChatScrollBottom()
+    })
+  }
+
+  function aiChatAutoGrow () {
+    aiChatInput.style.height = 'auto'
+    aiChatInput.style.height = Math.min(aiChatInput.scrollHeight, 120) + 'px'
+  }
+
+  // 入口绑定：浮动气泡点击展开/收起
+  $('#aiChatFab').on('click', function () {
+    if (aiChatWindow.classList.contains('is-open')) closeAiChat()
+    else openAiChat()
+  })
+  $('#aiChatClose').on('click', closeAiChat)
+  $('#aiChatSend').on('click', sendAiChat)
+  aiChatInput.addEventListener('input', aiChatAutoGrow)
+  aiChatInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAiChat() }
+  })
+  // 点击问答区域外部时收起窗口（气泡/窗口内部不触发）
+  $(document).on('click', function (e) {
+    if (!aiChatWindow.classList.contains('is-open')) return
+    if (e.target.closest('.ai-chat-root')) return
+    closeAiChat()
+  })
+  $(document).on('keydown', function (e) {
+    if (e.key === 'Escape' && aiChatWindow.classList.contains('is-open')) closeAiChat()
   })
 </script>
 

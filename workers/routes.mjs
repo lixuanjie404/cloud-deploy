@@ -9,6 +9,7 @@ import { handleDbRequest } from './db.js'
 import { handleKlineRequest } from './kline.js'
 import { handleIntradayRequest } from './intraday.js'
 import { handleSuggestRequest } from './suggest.js'
+import { handleChatRequest } from './chat.js'
 import { handleFeatRequest } from './feat.js'
 import { handleSectorShare, handleSectorRefresh } from './sector.js'
 import { handleAnalyze, handleAnalyzeCache } from './analyze/index.mjs'
@@ -39,6 +40,8 @@ export const routes = [
   { method: null, pattern: /^\/api\/intraday\//, handle: withUrl(handleIntradayRequest) },
   // 标的检索
   { method: null, pattern: /^\/api\/suggest/, handle: withUrlOnly(handleSuggestRequest) },
+  // AI 搜索问答（流式透传 Cloudflare AI Search chat/completions）
+  { method: null, pattern: /^\/api\/chat$/, handle: (c) => handleChatRequest(c.request, c.env) },
   // 辨识度因子
   { method: null, pattern: /^\/api\/feat\//, handle: (c) => handleFeatRequest(c.request, c.env, c.url, c.ctx) },
 

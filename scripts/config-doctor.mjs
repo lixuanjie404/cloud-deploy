@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { DEV_VARS_FILE, PROJECT_ROOT, readDevVars, readWranglerVars } from './config-files.mjs'
+import { PROVIDER_TEMPLATES } from '../workers/analyze/providers.mjs'
 
 const errors = []
 const warnings = []
@@ -36,7 +37,7 @@ for (const key of Object.keys(dev)) {
       errors.push(`${key} 是密钥，不能同时出现在 .dev.vars 和 wrangler.jsonc（线上走 secret，请从 wrangler.jsonc 删除）`)
     } else {
       // 本地覆盖模式：同一普通配置键在两处共存时，本地 wrangler dev / node 脚本用 .dev.vars 值，
-      // 线上 deploy 用 wrangler.jsonc 值（如 LLM_CHAIN 本地 moma 优先、线上 openrouter/groq 优先）
+      // 线上 deploy 用 wrangler.jsonc 值（如 LLM_CHAIN 本地 openrouter 优先、线上 cf 优先）
       warnings.push(`${key} 在 .dev.vars 中本地覆盖 wrangler.jsonc（线上以 wrangler.jsonc 为准）`)
     }
   }
@@ -57,9 +58,13 @@ for (const [key, value] of Object.entries(merged)) {
 const chain = String(worker.LLM_CHAIN || '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean)
 for (const id of chain) {
   const prefix = `LLM_${id.toUpperCase()}_`
-  for (const suffix of ['BASE', 'KEY_ENV', 'MODELS']) {
+  // binding 通道（如 cf，经 wrangler ai 绑定调用）不需要 BASE / KEY_ENV，只检查 MODELS
+  const isBinding = Boolean(PROVIDER_TEMPLATES[id] && PROVIDER_TEMPLATES[id].binding)
+  const required = isBinding ? ['MODELS'] : ['BASE', 'KEY_ENV', 'MODELS']
+  for (const suffix of required) {
     if (!worker[prefix + suffix]) errors.push(`LLM_CHAIN 中的 ${id} 缺少 ${prefix}${suffix}`)
   }
+  if (isBinding) continue
   const keyRef = worker[prefix + 'KEY_ENV']
   if (keyRef && !merged[keyRef]) errors.push(`${id} 引用的密钥 ${keyRef} 未配置`)
 }

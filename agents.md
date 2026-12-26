@@ -77,6 +77,7 @@ npm run sync:dingtalk -- --days 7  # 手动同步钉钉群消息落库（本机 
 > （仅在当前 PowerShell 会话生效；浏览器访问线上站点不受影响）
 
 > 本地 LLM 请求一律经 `scripts/wrangler-dev.mjs` 的桥接服务（仅监听 `127.0.0.1`）转发：`LLM_CHAIN` 每个通道一个桥，`.dev.vars` 的 `LLM_DEV_PROXY` 列出的通道走 `HTTP(S)_PROXY`，其余显式直连（workerd 不读代理环境变量，且代理客户端全局/TUN 接管会让长连接报 `Network connection lost.`）。启动时逐通道打印桥地址与模式；`LLM_DEV_BRIDGE=0` 关闭桥接，`--var LLM_<ID>_BASE:<真实地址>` 可单通道跳过。
+> **cf 通道不要放进 `LLM_DEV_PROXY`**：`api.cloudflare.com` 可直连，本机 mihomo（10999）会在约 60s 掐断长请求，桥报 `UND_ERR_SOCKET: other side closed` / `fetch failed`（2026-12-26 实测）。
 
 ## 架构
 
@@ -154,7 +155,7 @@ npm run dev
 
 **来源角标**：数据支撑结论使用 `[H]`（人气榜）、`[T]`（题材热度）、`[P]`（标的热度）、`[W编号]`（网络检索）。`index.mjs` 收集 ref→label 为 `sourceLegend`，卡片和弹窗渲染图例。质量脚本会校验角标是否存在，但生产硬门槛尚待实施。
 
-**模型优先级链**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`（当前 `openrouter,groq,moma`；本地 `.dev.vars` 覆盖为 `moma,openrouter,groq`，见「配置」节的本地覆盖模式），密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底。
+**模型优先级链**：服务端默认链在 `wrangler.jsonc` 的 `LLM_CHAIN`（当前 `cf,openrouter,groq`；本地 `.dev.vars` 覆盖为 `cf,openrouter,groq`，见「配置」节的本地覆盖模式），密钥在 `.dev.vars` / Cloudflare secrets；每个通道的 `LLM_<ID>_BASE / _KEY_ENV / _MODELS` 三项必须齐全。`normalizeProviders(env, browser)` 支持浏览器条目优先、服务端链兜底。
 
 ### 消息路由与类型识别：一次 LLM triage（2026-12-14）
 
@@ -217,6 +218,12 @@ npm run dev
 
 **边界与标注（2026-12-20）**：周末/假期上游返回的是最近一个工作日的全天数据，此时主曲线并非「今日」。页面按数据自带的日期判定：数据日期等于北京时间当天才称「今日累计」，否则标注为「MM-DD 累计」（日期直接标在数字区，不单设提示行）；基准只在隔一个日历日时才称「昨日同期 / 较昨日」，否则一律「前一工作日」。**数字区下方不设提示行**：预测的样本数与区间、非工作日的说明都不在页面上铺文字，日期信息由数字区的标签本身承载，需要时看悬浮提示。**页面文案统一走工作台语境，「交易」属第一档禁词，该页在 `index.html` 首屏 iframe 内直接可见，故全页用户可见文本对「交易 / 股 / 盘前盘中尾盘」零命中。**基准日期由 Worker 按**数据所属日期**过滤（`fetchPrevDayIntraday(secid, latestDate)`），若误用浏览器当天的日历日期，周末会挑到数据当天自己，出现「今日与昨日完全重合、增幅恒为 0」。增幅一律按同一时刻相比（取今日最后一个真实数据点对应的基准值），不用补齐到 15:00 的轴尾，否则会把半天与全天相除。无基准数据时昨日曲线留空、增幅显示 `--`，主图不受影响。单测 `tests/amount.test.mjs`。
 
+### 今日进度 · 880005 视图（2026-12-26）
+
+「今日进度」面板的 880005 视图数据源为 `GET /api/intraday/breadth`（东财指数 `f104/f105/f106` 涨跌家数快照，短线侠 `getLiveByStrong` 已弃用）。**快照只有当前值、无时间序列**，直接画只能是柱状图；现前端按分钟累积采样（同一分钟多次轮询去重，上限 260 点），画出当日上涨家数（绿实线 + 面积）与下跌家数（红细线）走势折线，悬浮提示展示该分钟涨/跌/平。响应带北京时间 `date` 字段，跨日自动重置采样，避免隔日数据串到同一条线上。
+
+**不撑高页面**：图表与摘要包进 `.progress-chart-wrap` 定高容器（height 200 + margin-top 16），总高与「无」视图便签块一致；摘要改为图内浮层（`position:absolute`，字号缩小），不再独立占一块，切换视图页面比例不变。
+
 ### 量能全天预测 · 历史同刻比率法（2026-12-20）
 
 `workers/forecast.js` 按**当前时刻**实时推算当日全天成交额，页面每分钟轮询即重算重渲染：9:30 算出的一万多亿，随行情推进到 11:00 自然回落到 1.4 万亿量级。
@@ -276,10 +283,21 @@ duanxianxia 的 token 是 JWT，签发后 **3 天过期**，且每次登录生�
 - 本地开发：实测 wrangler 4.20.5 在未配 `localConnectionString` 时 `wrangler dev` 会直接报错退出；需设环境变量 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE`（wrangler 4.170.0 使用此前缀），或在 `wrangler.jsonc` 的 hyperdrive 段补 `localConnectionString`。报错文案写 "Postgres" 是 wrangler 的通用模板，本项目用 `mysql://` 即可（miniflare 同时支持 postgres 与 mysql），不必装 Postgres。该变量由 wrangler 进程从 shell / `.env` 读取，写进 `.dev.vars` 无效。`npm run dev` / `npm start` 已改为 `scripts/wrangler-dev.mjs`，它从 `.dev.vars` 的 `MYSQL_*`（或 `DB_*`）自动拼连接串注入，无需手工设置、也不会把口令写进受版本控制的文件；直接跑 `npx wrangler dev` 仍需自己设变量。本机 `curl 127.0.0.1:8787` 需加 `--noproxy '*'`，否则请求会被系统代理拦走。`wrangler dev --remote` 不使用它。
 - 直连回退（`DB_*`）仅供本地调试，当前**不校验证书**；生产请走 Hyperdrive。
 
+### AI 搜索问答（2026-12-25）
+
+参考 Cloudflare AI Search Snippets（`search.ai.cloudflare.com`）的 `chat-bubble` 形态，为工作台加了一个**搜索提问**面板：用户输入问题，Worker 代理到 Cloudflare AI Search 的 `chat/completions` 端点（OpenAI 兼容、RAG 检索+生成），前端以 SSE 流式渲染回答并展示参考来源。
+
+- **端点**：`POST /api/chat`（`workers/chat.js`，路由见 `workers/routes.mjs`）。请求体 `{ messages:[{role,content}], stream? }`，默认 `stream:true`；也兼容简写 `{ prompt }`。`messages` 为完整对话历史（前端每轮全量提交，保持多轮上下文），上限 16 轮、单条 4000 字。非 POST 返回 405；上游非 2xx 读出错误文本回 JSON，前端据 `ok:false` 提示。
+- **上游透传**：直接以 `fetch` 调 `AI_SEARCH_BASE`，流式时把上游 SSE 响应体原样回传（仅覆写 `Cache-Control:no-store` / `X-Accel-Buffering:no`）。上游为 AI Search 端点，模型由其自身路由策略决定（实测回 `@cf/meta/llama-3.3-70b-instruct-fp8-fast`），**无 key 也能通**，`AI_SEARCH_KEY` 可选。
+- **SSE 协议**：上游两种事件——`event: chunks` 的 `data:` 为**来源数组**（每项 `item.metadata.title` / `item.key` 为 URL / `text` 为片段），前端捕获后渲染「参考来源」；`data: {...choices[0].delta.content}` 为**回答分片**，逐字累加渲染；`data: [DONE]` 结束。前端解析器需按 `event:` 行切换事件类型，不能只认 `data:`。
+- **前端**（`workers/stock/index.html`）：**chat bubble 形态**——右下角浮动气泡按钮（`.ai-chat-fab`，带呼吸提示，展开时图标旋转变 ✕），点击展开聊天窗口（`.ai-chat-window`，默认收起、加 `.is-open` 显示，点外部/Esc/气泡再点收起）。窗口含标题/关闭/消息区/输入框/发送。内置轻量 markdown 渲染器（标题/粗体/斜体/代码块/列表/引用/链接/表格，**先转义 HTML 防注入**）。快捷键 `6` 也可打开。
+- **配置**：`wrangler.jsonc` 的 `AI_SEARCH_BASE` / `AI_SEARCH_MODEL`（`AI_SEARCH_KEY` 走 secret）；`.dev.vars` 同步本地值。文案走工作台语境（「智能问答 / 信息检索 / 参考来源」），无第一档禁词。
+- **验证**：`node` 直调 `handleChatRequest`（流式/非流式/405）、`matchRoute` 路由匹配、markdown 渲染与 XSS 转义、`wrangler dev` 实测 `/api/chat` SSE 透传均通过。
+
 ## 配置
 
 - **统一配置入口**：普通 Worker 配置只在 `wrangler.jsonc`；密钥与本机参数只在 `.dev.vars`。`scripts/config.mjs` 供本地脚本使用，优先级：进程环境变量 > `.dev.vars` > `wrangler.jsonc` > 默认值。发布流程为 `npm run config:check` → `npm run deploy`，部署命令会自动推送密钥。详见 README。
-- **本地覆盖模式**：同一普通配置键允许同时出现在 `.dev.vars` 与 `wrangler.jsonc`（本地/线上差异化），本地 `wrangler dev` 与 node 脚本取 `.dev.vars` 值，线上 deploy 取 `wrangler.jsonc` 值；密钥键不允许共存。当前用例：`LLM_CHAIN` 本地 `moma,openrouter,groq`、线上 `openrouter,groq,moma`。
+- **本地覆盖模式**：同一普通配置键允许同时出现在 `.dev.vars` 与 `wrangler.jsonc`（本地/线上差异化），本地 `wrangler dev` 与 node 脚本取 `.dev.vars` 值，线上 deploy 取 `wrangler.jsonc` 值；密钥键不允许共存。当前用例：`LLM_CHAIN` 本地与线上均为 `cf,openrouter,groq`。
 - **`wrangler.jsonc`**: Cloudflare Workers 配置 — 使用 `workers/index.js` 作为入口，静态资源来自 `workers/stock/`，启用 Node.js 兼容性。核心展示功能纯 fetch 东财、部署即用；`hyperdrive` id 换账号时需改。
 
 ## 代码规范

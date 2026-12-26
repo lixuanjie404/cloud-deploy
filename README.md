@@ -115,7 +115,7 @@ npm run vars:push -- --push
 npm run vars:push -- --push --only=GROQ_API_KEY,DXX_TOKEN
 ```
 
-推送清单：`GROQ_API_KEY` / `OPENROUTER_API_KEY` / `MOVACLOUD_KEY` / `XINHUA_KEY` / `DINGTALK_WEBHOOK` / `DINGTALK_SECRET` / `DXX_TOKEN` / `ZHIHU_ACCESS_SECRET`。脚本只打印键名与值长度，不打印任何值。
+推送清单：`GROQ_API_KEY` / `OPENROUTER_API_KEY` / `XINHUA_KEY` / `DINGTALK_WEBHOOK` / `DINGTALK_SECRET` / `DXX_TOKEN` / `ZHIHU_ACCESS_SECRET`。脚本只打印键名与值长度，不打印任何值。
 
 部署说明：
 - `triggers.crons`、`vars`（指数 / LLM 通道 / 超时）、`hyperdrive` 绑定均在 `wrangler.jsonc`。
@@ -127,10 +127,10 @@ npm run vars:push -- --push --only=GROQ_API_KEY,DXX_TOKEN
 通道链配置在 `wrangler.jsonc` 的 `LLM_CHAIN`（逗号分隔的通道 ID，**顺序即优先级**；第一个失败后自动切下一个）：
 
 ```
-LLM_CHAIN=openrouter,groq,moma
+LLM_CHAIN=cf,openrouter,groq
 ```
 
-线上以 `wrangler.jsonc` 为准；本地 `wrangler dev` / node 脚本可被 `.dev.vars` 的同名键覆盖（当前本地为 `moma,openrouter,groq`）。
+线上以 `wrangler.jsonc` 为准；本地 `wrangler dev` / node 脚本可被 `.dev.vars` 的同名键覆盖（当前本地为 `cf,openrouter,groq`）。
 
 每个通道的 **URL / 密钥变量名 / 模型必须显式配置**，缺少任一项即跳过该通道：
 
@@ -138,9 +138,6 @@ LLM_CHAIN=openrouter,groq,moma
 LLM_GROQ_BASE=https://api.groq.com/openai/v1
 LLM_GROQ_KEY_ENV=GROQ_API_KEY          # 变量名，真实 key 走 wrangler secret / 本地 .dev.vars
 LLM_GROQ_MODELS=openai/gpt-oss-120b
-LLM_MOMA_BASE=https://moma.cmecloud.cn/v1
-LLM_MOMA_KEY_ENV=MOVACLOUD_KEY
-LLM_MOMA_MODELS=glm-5.3
 LLM_OPENROUTER_BASE=https://openrouter.ai/api/v1
 LLM_OPENROUTER_KEY_ENV=OPENROUTER_API_KEY
 LLM_OPENROUTER_MODELS=openrouter/free
@@ -158,7 +155,6 @@ LLM_OPENROUTER_MODELS=openrouter/free
 
 | ID | 能力特性 |
 |---|---|
-| `moma` | 移动云深度思考，thinking 保持 enabled |
 | `groq` | 快通道；模型 `openai/gpt-oss-120b`，思考模式 `reasoning_effort=medium` + `include_reasoning=true`，联网走内置 `browser_search` 与 `search_web` 工具 |
 | `openrouter` | 免费模型兜底 |
 

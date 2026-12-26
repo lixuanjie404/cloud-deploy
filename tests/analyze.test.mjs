@@ -434,13 +434,13 @@ test('共享 deadline 用尽后不会继续调用后续通道', async () => {
   }
   try {
     const env = {
-      LLM_CHAIN: 'groq,moma',
+      LLM_CHAIN: 'groq,openrouter',
       LLM_GROQ_BASE: 'https://unit.test/v1',
       LLM_GROQ_KEY_ENV: 'TEST_KEY',
       LLM_GROQ_MODELS: 'test-model',
-      LLM_MOMA_BASE: 'https://unit.test/v1',
-      LLM_MOMA_KEY_ENV: 'TEST_KEY',
-      LLM_MOMA_MODELS: 'test-model',
+      LLM_OPENROUTER_BASE: 'https://unit.test/v1',
+      LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+      LLM_OPENROUTER_MODELS: 'test-model',
       TEST_KEY: 'test-key',
       LLM_TIMEOUT: '1000',
     }
@@ -1400,6 +1400,115 @@ test('上游以「推理不可关闭」400 拒绝时，去掉 reasoning 字段�
     assert.deepEqual(out.parsed, { boards: [] })
     assert.deepEqual(requests[0].reasoning, { effort: 'none' })
     assert.equal(requests[1].reasoning, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('cf 通道：经 /ai/run/<model> REST 端点调用，带 Bearer 头、保留 max_completion_tokens，失败切下一通道', async () => {
+  const calls = []
+  const env = {
+    LLM_CHAIN: 'cf,openrouter',
+    LLM_CF_BASE: 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run',
+    LLM_CF_KEY_ENV: 'CF_AI_TOKEN',
+    LLM_CF_MODELS: '@cf/google/gemma-4-26b-a4b-it',
+    CF_AI_TOKEN: 'cf-test-token',
+    LLM_TIMEOUT: '5000',
+    LLM_OPENROUTER_BASE: 'https://openrouter.unit.test/v1',
+    LLM_OPENROUTER_KEY_ENV: 'TEST_KEY',
+    LLM_OPENROUTER_MODELS: 'openrouter/free',
+    TEST_KEY: 'test-key',
+  }
+  const originalFetch = globalThis.fetch
+  // 第一次（cf）返回 502 触发切通道，第二次（openrouter）成功
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    if (calls.length === 1) {
+      return new Response('upstream error', { status: 502, headers: { 'content-type': 'text/plain' } })
+    }
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: '{"boards":[]}' }, finish_reason: 'stop' }], usage: {} }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }
+  try {
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, { tools: null, isValid: boardsOk })
+    assert.deepEqual(out.parsed, { boards: [] })
+    // cf 请求打到 /ai/run/@cf/google/gemma-4-26b-a4b-it，带 Bearer 头，保留 max_completion_tokens
+    assert.equal(calls[0].url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/google/gemma-4-26b-a4b-it')
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer cf-test-token')
+    const cfBody = JSON.parse(calls[0].init.body)
+    assert.equal(cfBody.model, undefined)
+    assert.equal(cfBody.max_completion_tokens > 0, true)
+    assert.equal(cfBody.max_tokens, undefined)
+    // 第二次请求走 openrouter 兜底
+    assert.equal(calls[1].url, 'https://openrouter.unit.test/v1/chat/completions')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('cf 通道：解包 /ai/run 响应的 result 字段，保留 choices/reasoning/usage/tool_calls', async () => {
+  const calls = []
+  const env = {
+    LLM_CHAIN: 'cf',
+    LLM_CF_BASE: 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run',
+    LLM_CF_KEY_ENV: 'CF_AI_TOKEN',
+    LLM_CF_MODELS: '@cf/google/gemma-4-26b-a4b-it',
+    CF_AI_TOKEN: 'cf-test-token',
+    LLM_TIMEOUT: '5000',
+  }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    return new Response(JSON.stringify({
+      result: {
+        model: '@cf/google/gemma-4-26b-a4b-it',
+        choices: [{ message: { content: '{"boards":[]}', reasoning: '先判空' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 20 },
+      },
+      success: true,
+      errors: [],
+      messages: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    const out = await chatWithTools([{ role: 'user', content: 'test' }], env, { tools: null, isValid: boardsOk })
+    assert.deepEqual(out.parsed, { boards: [] })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run/@cf/google/gemma-4-26b-a4b-it')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('上游错误信息：提取 Cloudflare errors[].message 原文，不被 base/model/status 前缀淹没', async () => {
+  const env = {
+    LLM_CHAIN: 'cf',
+    LLM_CF_BASE: 'https://api.cloudflare.com/client/v4/accounts/acct/ai/run',
+    LLM_CF_KEY_ENV: 'CF_AI_TOKEN',
+    LLM_CF_MODELS: '@cf/google/gemma-4-26b-a4b-it',
+    CF_AI_TOKEN: 'cf-test-token',
+    LLM_TIMEOUT: '5000',
+  }
+  const cloudflareError = JSON.stringify({
+    errors: [{ message: 'AiError: Request timeout (6a81eabc-9fe3-4945-ae3c-9f8cafc53f0d)', code: 3046 }],
+    success: false, result: {}, messages: [],
+  })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(cloudflareError, {
+    status: 408, headers: { 'content-type': 'application/json' },
+  })
+  try {
+    await assert.rejects(
+      chatWithTools([{ role: 'user', content: 'test' }], env, { tools: null, isValid: boardsOk }),
+      (err) => {
+        // 真实错误在前，通道信息在后，不被 base/model 前缀淹没
+        assert.equal(err.message, 'LLM 所有通道均失败: AiError: Request timeout (6a81eabc-9fe3-4945-ae3c-9f8cafc53f0d) [https://api.cloudflare.com/client/v4/accounts/acct/ai/run @cf/google/gemma-4-26b-a4b-it]')
+        assert.equal(err.code, 'LLM_UPSTREAM')
+        return true
+      },
+    )
   } finally {
     globalThis.fetch = originalFetch
   }

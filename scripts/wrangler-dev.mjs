@@ -63,7 +63,9 @@ async function startBridge(id, mode, upstreamBase) {
       else res.end()
     } catch (error) {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { message: `Local dev bridge (${id}/${mode}) failed: ${error.message}` } }))
+      const causeParts = [error.cause && error.cause.code, error.cause && error.cause.message].filter(Boolean)
+      const cause = causeParts.length ? ` (${causeParts.join(': ')})` : ''
+      res.end(JSON.stringify({ error: { message: `Local dev bridge (${id}/${mode}) failed: ${error.message}${cause}` } }))
     }
   })
   server.requestTimeout = 0
